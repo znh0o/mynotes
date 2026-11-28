@@ -1,6 +1,7 @@
 package app.notelin.android;
 
 import android.content.Intent;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -59,6 +60,7 @@ final class StudyBrowserPanel extends LinearLayout {
     private final List<WebView> popups = new ArrayList<>();
     private final TextView back, forward;
     private final TextView bookmarkButton;
+    private final TextView youtubeButton;
     private final BrowserBookmarks bookmarks;
     private LinearLayout bookmarksPanel;
     private int surfaceColor, inkColor, mutedColor;
@@ -165,6 +167,8 @@ final class StudyBrowserPanel extends LinearLayout {
         addressRow.addView(address, new LayoutParams(LayoutParams.MATCH_PARENT, dp(39)));
         action("↻", "새로고침", () -> { if (activeBrowser().getUrl() != null) activeBrowser().reload(); });
         bookmarkButton = action("☆", "즐겨찾기", this::showBookmarks);
+        youtubeButton = action("▶", "유튜브 앱에서 열기", this::openYouTubeApp);
+        youtubeButton.setVisibility(View.GONE);
         action("×", "인터넷 패널 닫기", close);
 
         progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
@@ -272,6 +276,7 @@ final class StudyBrowserPanel extends LinearLayout {
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 activity.revokeStudyContentAccess(view);
                 updateCookiePolicy(view, Uri.parse(url));
+                updateMediaPolicy(view, Uri.parse(url));
                 if (!isWebAddress(Uri.parse(url)) && !"about:blank".equals(url)) {
                     view.stopLoading();
                     if (view == activeBrowser()) showBlockedPage("HTTPS 주소만 열 수 있어요.");
@@ -382,6 +387,35 @@ final class StudyBrowserPanel extends LinearLayout {
             (host.equalsIgnoreCase("chatgpt.com") || host.toLowerCase(java.util.Locale.ROOT).endsWith(".chatgpt.com") ||
              host.equalsIgnoreCase("auth.openai.com"));
         CookieManager.getInstance().setAcceptThirdPartyCookies(browser, chatGptLogin);
+    }
+
+    private static boolean isYouTubeAddress(Uri uri) {
+        String host = uri.getHost();
+        return "https".equalsIgnoreCase(uri.getScheme()) && host != null &&
+            (host.equalsIgnoreCase("youtube.com") || host.toLowerCase(java.util.Locale.ROOT).endsWith(".youtube.com") ||
+             host.equalsIgnoreCase("youtube-nocookie.com") || host.toLowerCase(java.util.Locale.ROOT).endsWith(".youtube-nocookie.com") ||
+             host.equalsIgnoreCase("youtu.be"));
+    }
+
+    private static void updateMediaPolicy(WebView browser, Uri uri) {
+        // YouTube resumes playback through JavaScript after the initial tap.
+        // Keep other sites' default requirement for a direct user gesture.
+        browser.getSettings().setMediaPlaybackRequiresUserGesture(!isYouTubeAddress(uri));
+    }
+
+    private void openYouTubeApp() {
+        String url = activeBrowser().getUrl();
+        if (url == null || !isYouTubeAddress(Uri.parse(url))) return;
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        intent.setPackage("com.google.android.youtube");
+        try { activity.startActivity(intent); }
+        catch (ActivityNotFoundException error) {
+            intent.setPackage(null);
+            try { activity.startActivity(intent); }
+            catch (ActivityNotFoundException ignored) {
+                Toast.makeText(activity, "유튜브 앱을 열 수 없어요.", Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     private void navigate(String input) {
@@ -515,6 +549,7 @@ final class StudyBrowserPanel extends LinearLayout {
         aiBack.setAlpha(current.canGoBack() || current != web ? 1 : .35f);
         forward.setAlpha(current.canGoForward() ? 1 : .35f);
         bookmarkButton.setText(bookmarks.contains(current.getUrl()) ? "★" : "☆");
+        youtubeButton.setVisibility(!aiMode && current.getUrl() != null && isYouTubeAddress(Uri.parse(current.getUrl())) ? View.VISIBLE : View.GONE);
         updateAiTitle(current.getUrl());
     }
 
@@ -559,6 +594,7 @@ final class StudyBrowserPanel extends LinearLayout {
     boolean restoreNoteState(Bundle state) {
         if (state == null || web.restoreState(state) == null) return false;
         if (web.getUrl() != null) updateCookiePolicy(web, Uri.parse(web.getUrl()));
+        if (web.getUrl() != null) updateMediaPolicy(web, Uri.parse(web.getUrl()));
         placeholder.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
         address.setText(web.getUrl() == null ? "" : web.getUrl());

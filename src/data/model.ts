@@ -42,7 +42,7 @@ export const paperNames: Record<Paper, string> = {
 export const covers = ['#5482da', '#50a08c', '#bd73a4', '#c69b63', '#8575ce', '#344e7c'];
 export function newPage(noteId: string, options: Partial<Page> = {}): Page {
   return { id: uid(), noteId, width: 794, height: 1123, paper: 'lined',
-    paperColor: '#fffefb', spacing: 32, items: [], revision: 0, ...options };
+    paperColor: '#ffffff', spacing: 32, items: [], revision: 0, ...options };
 }
 export function createNote(title: string, cover: string, folderId: string | null, options: Partial<Page> = {}) {
   const now = Date.now(), id = uid(), page = newPage(id, options);

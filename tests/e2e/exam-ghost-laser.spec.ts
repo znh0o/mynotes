@@ -59,7 +59,7 @@ test('ghost pen stays faint at width 1.0 and keeps its own chosen color', async 
   await expect(page.locator('#width-value')).toHaveText('1.0');
 });
 
-test('ghost eraser is isolated, laser is temporary, and exam presets reopen', async ({ page }) => {
+test('ghost eraser is isolated, laser is removed, and exam presets reopen', async ({ page }) => {
   await newNote(page);
   await line(page, 175);
   await page.getByRole('button', { name: '고스트 펜', exact: true }).click();
@@ -77,25 +77,8 @@ test('ghost eraser is isolated, laser is temporary, and exam presets reopen', as
   await expect.poll(async () => (await items(page)).length).toBe(1);
   expect((await items(page))[0].ghost).toBeUndefined();
 
-  await page.getByRole('button', { name: '레이저 포인터', exact: true }).click();
-  await expect(page.locator('.laser-overlay')).toBeVisible();
-  const laser = (await page.locator('.laser-overlay').boundingBox())!;
-  const cdp = await page.context().newCDPSession(page);
-  const alphaAt = (x: number, y: number) => page.locator('.laser-overlay').evaluate((canvas, point) => {
-    const element = canvas as HTMLCanvasElement, rect = element.getBoundingClientRect();
-    return element.getContext('2d')!.getImageData(
-      Math.floor((point.x - rect.left) * element.width / rect.width),
-      Math.floor((point.y - rect.top) * element.height / rect.height), 1, 1).data[3];
-  }, { x, y });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: laser.x + 100, y: laser.y + 100 }] });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: laser.x + 180, y: laser.y + 125 }] });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  expect(await alphaAt(laser.x + 180, laser.y + 125)).toBe(0);
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType: 'pen', button: 'left', buttons: 1, x: laser.x + 100, y: laser.y + 100, clickCount: 1 });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType: 'pen', button: 'left', buttons: 1, x: laser.x + 220, y: laser.y + 130 });
-  await expect.poll(() => alphaAt(laser.x + 220, laser.y + 130), { timeout: 1000 }).toBeGreaterThan(0);
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', pointerType: 'pen', button: 'left', buttons: 0, x: laser.x + 220, y: laser.y + 130, clickCount: 1 });
-  await cdp.detach();
+  await expect(page.getByRole('button', { name: '레이저 포인터', exact: true })).toHaveCount(0);
+  await expect(page.locator('.laser-overlay')).toHaveCount(0);
   expect(await items(page)).toHaveLength(1);
 
   const timerIcon = await page.getByRole('button', { name: '타이머', exact: true }).locator('svg').innerHTML();
@@ -110,7 +93,6 @@ test('ghost eraser is isolated, laser is temporary, and exam presets reopen', as
   await expect(page.locator('.editor-shell')).toHaveClass(/exam-active/);
   await expect(page.getByRole('toolbar', { name: '시험 모드 도구' })).toBeVisible();
   await expect(page.locator('.ink-toolbar')).toBeHidden();
-  await expect(page.locator('.laser-overlay')).toBeHidden();
   await expect(page.getByRole('button', { name: '연필', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '지우개', exact: true })).toBeVisible();
   await expect(page.getByRole('timer')).toContainText(/(?:30|29):\d{2}/);
@@ -128,10 +110,9 @@ test('ghost eraser is isolated, laser is temporary, and exam presets reopen', as
   await expect(page.getByRole('dialog', { name: '시험 모드' }).getByText('국어 모의고사')).toBeVisible();
 });
 
-test('finger pan keeps working after laser contact, pen hover, and tool changes', async ({ page, context }) => {
+test('finger pan keeps working after pen hover and tool changes', async ({ page, context }) => {
   await newNote(page);
-  await page.getByRole('button', { name: '레이저 포인터', exact: true }).click();
-  await expect(page.locator('.laser-overlay')).toHaveCSS('pointer-events', 'none');
+  await expect(page.locator('.laser-overlay')).toHaveCount(0);
   await page.getByRole('button', { name: '보기 옵션', exact: true }).click();
   for (let index = 0; index < 3; index++) await page.locator('#view-options-panel [data-action=zoom-in]').click();
   await page.getByRole('button', { name: '보기 옵션', exact: true }).click();

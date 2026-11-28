@@ -20,7 +20,6 @@ import { loadSharedPens, sharedPensKey } from '../data/shared-pens';
 import { bindPhoneEditor } from './phone-chrome';
 import { StudyTimer } from './study-timer';
 import { ExamMode } from './exam-mode';
-import { LaserPointer } from '../engine/LaserPointer';
 import { closeNativeStudyPanel, isNativeApp, openNativeStudyBrowser, openNativeStudyAI, setNativeStudyPanelOccluded, studyAIProvider, studyAILabel, type StudyAIProvider } from '../platform/native';
 
 const shapeChoices: { id: Shape; name: string; drawing: string }[] = [
@@ -47,12 +46,16 @@ export class EditorView {
   private switching = false;
   private fit = true;
   private twoPage = false;
+  private continuous = false;
   private spreadPage?: Page;
+  private spreadReadyPageId?: string;
   private spreadGeneration = 0;
   private palette = ['#30445e', '#5e85bd', '#cf7d85', '#83a58a', '#e5c360'];
   private touches = new Map<number, {x: number; y: number}>();
   private pinch: { distance: number; scale: number; x: number; y: number; scrollX: number; scrollY: number; centerX: number; centerY: number } | null = null;
-  private pan: { id: number; x: number; y: number; left: number; top: number } | null = null;
+  private pan: { id: number; x: number; y: number; left: number; top: number; lastY: number; lastTime: number; velocity: number; overscroll: number } | null = null;
+  private momentumFrame = 0;
+  private momentumVelocity = 0;
   private viewport!: HTMLElement;
   private widthPointer: number | null = null;
   private viewportFrame = 0;
@@ -84,8 +87,7 @@ export class EditorView {
   private temporaryNoticeTimer?: ReturnType<typeof setTimeout>;
   private studyTimer?: StudyTimer;
   private examMode?: ExamMode;
-  private laserPointer?: LaserPointer;
-  private specialMode: 'ghost-pen' | 'ghost-eraser' | 'laser' | null = null;
+  private specialMode: 'ghost-pen' | 'ghost-eraser' | null = null;
   private ghostColor = '#30445e';
   private examPrevious?: { tool: Tool; penId: string };
   constructor(private root: HTMLElement, public note: Note,
@@ -97,8 +99,8 @@ export class EditorView {
     });
   }
   async start() {
-    const [pencilSetting, lineSetting, eraserSetting, penButtonSetting, spreadSetting, paletteSetting, shapeSetting, aiSetting, textColorSetting, ghostColorSetting, ...brushSettings] = await db.settings.bulkGet([
-      'pencil-darkness', 'hold-to-line', 'eraser-settings', 'samsung-pen-button-toggle', 'two-page-view', `note-palette:${this.note.id}`, `note-shape:${this.note.id}`, 'study-ai-provider', `note-text-color:${this.note.id}`, 'ghost-pen-color',
+    const [pencilSetting, lineSetting, eraserSetting, penButtonSetting, spreadSetting, continuousSetting, paletteSetting, shapeSetting, aiSetting, textColorSetting, ghostColorSetting, ...brushSettings] = await db.settings.bulkGet([
+      'pencil-darkness', 'hold-to-line', 'eraser-settings', 'samsung-pen-button-toggle', 'two-page-view', 'continuous-page-view', `note-palette:${this.note.id}`, `note-shape:${this.note.id}`, 'study-ai-provider', `note-text-color:${this.note.id}`, 'ghost-pen-color',
       ...inkTools.map(brushKey), ...inkTools.map(tool => `note-brush:${this.note.id}:${tool}`),
     ]);
     inkTools.forEach((tool, index) => this.brushes[tool] = brushProfile(tool, brushSettings[index + inkTools.length]?.value ?? brushSettings[index]?.value, pencilSetting?.value));
@@ -106,11 +108,12 @@ export class EditorView {
     this.ghostColor = typeof ghostColorSetting?.value === 'string' && /^#[0-9a-f]{6}$/i.test(ghostColorSetting.value)
       ? ghostColorSetting.value : this.selectedPen().color;
     this.aiProvider = studyAIProvider(aiSetting?.value);
-    this.twoPage = spreadSetting?.value === true;
+    this.continuous = continuousSetting?.value === true;
+    this.twoPage = !this.continuous && spreadSetting?.value === true;
     if (Array.isArray(paletteSetting?.value) && paletteSetting.value.length === 5 && paletteSetting.value.every((color: unknown) => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color))) this.palette = paletteSetting.value;
     document.title = `${this.note.title} · Notelin`;
     this.root.innerHTML = `<div class="editor-shell">
-      <header class="editor-header"><button class="editor-home" data-action="home" aria-label="서재로 돌아가기">${icon('ChevronLeft', 19)}<span class="brand-mark small">${icon('PenLine', 18)}</span><span>서재</span></button><div class="open-tabs">${this.tabs.map(t => `<div class="note-tab ${t.id === this.note.id ? 'active' : ''}"><button data-action="tab" data-id="${t.id}">${icon('BookOpen', 15)}<span>${escape(t.title)}</span></button><button data-action="close-tab" data-id="${t.id}" aria-label="${escape(t.title)} 탭 닫기">${icon('X', 13)}</button></div>`).join('')}</div><div class="editor-page-controls">${button('ChevronLeft', '이전 페이지', 'prev-page')}<button class="page-position" data-action="goto-page">1 / ${this.note.pageIds.length}</button>${button('ChevronRight', '다음 페이지', 'next-page')}</div><div class="editor-header-actions"><button class="save-indicator" id="save-status" data-action="save" title="지금 저장">${icon('Check', 13)} 모든 변경사항 저장됨</button>${button('Search', '노트 내 텍스트 검색', 'search')}${button('Download', 'PDF 내보내기', 'export')}${button('BookOpen', '보기 옵션', 'view-options', 'aria-haspopup="true" aria-expanded="false" aria-controls="view-options-panel"')}${button('MoreHorizontal', '문서 메뉴', 'phone-document-menu', 'aria-haspopup="dialog" aria-expanded="false" aria-controls="phone-document-panel"')}</div><div class="view-options-panel" id="view-options-panel" hidden><div class="view-panel-heading">페이지 보기</div><button class="view-layout-button" type="button" data-action="two-page" aria-pressed="false">${icon('BookOpen', 19)}<span><strong>두 페이지</strong><small>양쪽 페이지에 바로 필기</small></span><span class="view-layout-check">${icon('Check', 15)}</span></button><div class="view-panel-divider"></div><div class="view-panel-heading">배율</div><div class="view-zoom-controls">${button('Minus', '축소', 'zoom-out')}<button id="zoom-value" data-action="fit">80%</button>${button('Plus', '확대', 'zoom-in')}</div><button class="view-fit-button" data-action="fit">화면에 맞춤</button><div class="view-panel-paper" id="paper-description">A4 · 줄노트</div><button class="view-fit-button" type="button" data-action="paper">속지 설정</button></div></header>
+      <header class="editor-header"><button class="editor-home" data-action="home" aria-label="서재로 돌아가기">${icon('ChevronLeft', 19)}<span class="brand-mark small">${icon('PenLine', 18)}</span><span>서재</span></button><div class="open-tabs">${this.tabs.map(t => `<div class="note-tab ${t.id === this.note.id ? 'active' : ''}"><button data-action="tab" data-id="${t.id}">${icon('BookOpen', 15)}<span>${escape(t.title)}</span></button><button data-action="close-tab" data-id="${t.id}" aria-label="${escape(t.title)} 탭 닫기">${icon('X', 13)}</button></div>`).join('')}</div><div class="editor-page-controls">${button('ChevronLeft', '이전 페이지', 'prev-page')}<button class="page-position" data-action="goto-page">1 / ${this.note.pageIds.length}</button>${button('ChevronRight', '다음 페이지', 'next-page')}</div><div class="editor-header-actions"><button class="save-indicator" id="save-status" data-action="save" title="지금 저장">${icon('Check', 13)} 모든 변경사항 저장됨</button>${button('Search', '노트 내 텍스트 검색', 'search')}${button('Download', 'PDF 내보내기', 'export')}${button('BookOpen', '보기 옵션', 'view-options', 'aria-haspopup="true" aria-expanded="false" aria-controls="view-options-panel"')}${button('MoreHorizontal', '문서 메뉴', 'phone-document-menu', 'aria-haspopup="dialog" aria-expanded="false" aria-controls="phone-document-panel"')}</div><div class="view-options-panel" id="view-options-panel" hidden><div class="view-panel-heading">페이지 보기</div><button class="view-layout-button" type="button" data-action="two-page" aria-pressed="false">${icon('BookOpen', 19)}<span><strong>두 페이지</strong><small>양쪽 페이지에 바로 필기</small></span><span class="view-layout-check">${icon('Check', 15)}</span></button><button class="view-layout-button" type="button" data-action="continuous-page" aria-pressed="false">${icon('List', 19)}<span><strong>연속 페이지</strong><small>아래로 넘기며 계속 필기</small></span><span class="view-layout-check">${icon('Check', 15)}</span></button><div class="view-panel-divider"></div><div class="view-panel-heading">배율</div><div class="view-zoom-controls">${button('Minus', '축소', 'zoom-out')}<button id="zoom-value" data-action="fit">80%</button>${button('Plus', '확대', 'zoom-in')}</div><button class="view-fit-button" data-action="fit">화면에 맞춤</button><div class="view-panel-paper" id="paper-description">A4 · 줄노트</div><button class="view-fit-button" type="button" data-action="paper">속지 설정</button></div></header>
       <div class="ink-toolbar" role="toolbar" aria-label="필기 도구"><div class="toolbar-tools"><div class="tool-group editor-utility">${button('PanelLeft', '페이지 목록', 'sidebar', 'aria-expanded="false" aria-controls="page-sidebar"')}<span class="toolbar-separator"></span>${button('Undo2', '실행 취소 (Ctrl+Z)', 'undo', 'disabled')}${button('Redo2', '다시 실행 (Ctrl+Shift+Z)', 'redo', 'disabled')}</div><div class="tool-group drawing-tools"><button class="tool-button pen-tool active" data-action="pen-menu" aria-label="펜" aria-haspopup="dialog" aria-expanded="false" aria-pressed="true" title="펜">${icon('PenLine', 22)}<span>펜</span></button>${([['highlighter', 'Highlighter', '형광펜'], ['eraser', 'Eraser', '지우개'], ['lasso', 'Lasso', '올가미'], ['shape', 'Shapes', '도형'], ['text', 'Type', '텍스트'], ['image', 'Image', '이미지'], ['hand', 'Hand', '이동']] as const).map(([tool, i, label]) => `<button class="tool-button" data-action="tool" data-id="${tool}" aria-label="${label}" aria-pressed="false" title="${label}">${icon(i, 22)}<span>${label}</span></button>`).join('')}</div></div><div class="ink-style-controls"><div class="color-palette">${this.palette.map((c, n) => `<button class="color-swatch ${c === this.engine?.options.color || !this.engine && n === 0 ? 'active' : ''}" style="--color:${c}" data-action="color" data-id="${c}" title="기본 색상 ${n + 1}" aria-label="기본 색상 ${n + 1}"></button>`).join('')}<button class="palette-edit" type="button" data-action="palette-edit" aria-label="기본 색상 편집" title="기본 색상 편집">${icon('Pencil', 14)}</button><button class="custom-color" type="button" data-action="custom-color" title="색상 선택" aria-label="색상 선택">${icon('Plus', 15)}</button></div><div class="pen-width-control"><label id="width-label" for="ink-width">굵기</label><div class="pencil-mode-picker" hidden><button type="button" id="ink-adjustment" class="pencil-mode-trigger" data-action="pencil-mode-menu" aria-label="연필 조절 항목: 굵기" aria-expanded="false" aria-controls="pencil-mode-menu"><span>굵기</span>${icon('ChevronDown', 13)}</button><div class="pencil-mode-menu" id="pencil-mode-menu" role="group" aria-label="연필 조절 항목" hidden><span class="pencil-mode-heading">연필 조절</span><button type="button" data-action="pencil-mode" data-id="width" aria-pressed="true"><span><strong>굵기</strong><small>선의 두께</small></span>${icon('Check', 15)}</button><button type="button" data-action="pencil-mode" data-id="darkness" aria-pressed="false"><span><strong>진하기</strong><small>흑연의 농도</small></span>${icon('Check', 15)}</button></div></div><span id="width-preview" aria-hidden="true"></span><button type="button" data-action="pen-thinner" aria-label="펜 굵기 줄이기" title="펜 굵기 줄이기">${icon('Minus', 15)}</button><input id="ink-width" type="range" min="0.5" max="20" step="0.5" value="3" aria-label="펜 굵기" /><button type="button" data-action="pen-thicker" aria-label="펜 굵기 늘리기" title="펜 굵기 늘리기">${icon('Plus', 15)}</button><output id="width-value" for="ink-width">3.0</output></div></div><div class="editor-options">${button('Settings2', '필기 옵션', 'writing-options', 'aria-haspopup="dialog" aria-expanded="false" aria-controls="writing-options-panel"')}</div></div>
       <div class="editor-body"><aside class="page-sidebar" id="page-sidebar" hidden><div class="page-sidebar-heading"><strong>페이지</strong><span>${this.note.pageIds.length}</span>${button('Plus', '페이지 추가', 'add-page')}</div><div id="page-thumbnails"></div><button class="add-page-button" data-action="add-page">${icon('Plus', 17)} 페이지 추가</button></aside>
         <main class="paper-viewport" aria-label="필기 작업 공간"><div class="paper-stage"><div class="paper-sizing"><div class="paper-surface"><canvas id="paper-background" aria-hidden="true"></canvas><canvas id="paper-ink" aria-hidden="true"></canvas><canvas id="paper-live" aria-label="필기 캔버스"></canvas></div><span class="spread-page-number" hidden></span></div><div class="spread-companion" role="group" aria-label="인접 페이지" hidden><canvas class="spread-background" aria-hidden="true"></canvas><canvas class="spread-ink" aria-hidden="true"></canvas><canvas class="spread-live" aria-label="인접 페이지 필기 캔버스"></canvas><span class="spread-page-number"></span></div><button class="spread-empty" type="button" data-action="add-page" hidden>${icon('Plus', 22)}<span>페이지 추가</span></button></div><div class="page-loading" hidden>페이지를 불러오는 중…</div></main>
@@ -160,7 +163,6 @@ export class EditorView {
       if (!this.examMode?.active && !document.querySelector('dialog[open]')) this.togglePenEraser();
     }, { signal: this.abort.signal });
     this.viewport = this.root.querySelector('.paper-viewport')!;
-    this.laserPointer = new LaserPointer(this.viewport);
     this.engine = new InkEngine(this.root.querySelector('#paper-ink')!, this.root.querySelector('#paper-live')!, region => this.changed(this.page, region), count => this.showSelection(count, this.engine),
       (p, tool) => this.insert(p, tool), () => toast('직선으로 정리했어요. 펜을 댄 채 끝점을 움직일 수 있어요.'), () => this.togglePenEraser());
     this.companionEngine = new InkEngine(this.root.querySelector('.spread-ink')!, this.root.querySelector('.spread-live')!,
@@ -193,8 +195,7 @@ export class EditorView {
     const eraserButton = this.root.querySelector('[data-action=tool][data-id=eraser]')!;
     eraserButton.insertAdjacentHTML('afterend',
       `<button class="tool-button special-tool" type="button" data-action="ghost-pen" aria-label="고스트 펜" aria-pressed="false" title="고스트 펜 · 전용 지우개로만 지움">${icon('Ghost', 22)}<span>고스트</span></button>
-       <button class="tool-button special-tool ghost-eraser-tool" type="button" data-action="ghost-eraser" aria-label="고스트 지우개" aria-pressed="false" title="고스트 지우개 · 고스트 획만 지움">${icon('Eraser', 22)}<span class="ghost-eraser-mark" aria-hidden="true">G</span><span>고스트 지우개</span></button>
-       <button class="tool-button special-tool" type="button" data-action="laser" aria-label="레이저 포인터" aria-pressed="false" title="S펜 전용 · 저장되지 않는 레이저 포인터">${icon('Crosshair', 22)}<span>레이저</span></button>`);
+       <button class="tool-button special-tool ghost-eraser-tool" type="button" data-action="ghost-eraser" aria-label="고스트 지우개" aria-pressed="false" title="고스트 지우개 · 고스트 획만 지움">${icon('Eraser', 22)}<span class="ghost-eraser-mark" aria-hidden="true">G</span><span>고스트 지우개</span></button>`);
     eraserButton.setAttribute('title', '일반 지우개 · 일반 필기만 지움');
     eraserButton.setAttribute('aria-haspopup', 'dialog'); eraserButton.setAttribute('aria-expanded', 'false'); eraserButton.setAttribute('aria-controls', 'eraser-picker');
     const shapeButton = this.root.querySelector('[data-action=tool][data-id=shape]')!;
@@ -267,8 +268,13 @@ export class EditorView {
     this.resizeObserver = new ResizeObserver(() => { if (this.fit && this.page) { this.setScale(this.fitScale(), true); void this.renderBackground(); void this.renderSpread(); } });
     this.resizeObserver.observe(this.viewport);
   }
-  private companionIndex(index = this.index) { return index % 2 ? index - 1 : index + 1; }
+  private companionIndex(index = this.index) { return this.continuous ? index + 1 : index % 2 ? index - 1 : index + 1; }
   private spreadStart() { return Math.floor(this.index / 2) * 2; }
+  private async whitenLegacyPaper(page?: Page) {
+    if (!page || page.pdfAssetId || page.paperColor.toLowerCase() !== '#fffefb') return;
+    page.paperColor = '#ffffff'; page.thumbnail = undefined; page.revision++;
+    await db.pages.put(page);
+  }
   private fitScale() {
     const stage = this.root.querySelector<HTMLElement>('.paper-stage')!, style = getComputedStyle(stage);
     const gutter = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
@@ -276,21 +282,36 @@ export class EditorView {
     const width = this.page.width + (this.twoPage ? this.spreadPage?.width || this.page.width : 0);
     return Math.min(1.35, Math.max(this.twoPage ? .16 : .2, (this.viewport.clientWidth - gutter - gap) / width));
   }
-  async showPage(index: number) {
+  async showPage(index: number, continuousShift: -1 | 0 | 1 = 0) {
     if (index < 0 || index >= this.note.pageIds.length || this.switching) return;
     this.switching = true;
     this.spreadGeneration++;
+    const carryVelocity = continuousShift ? this.momentumVelocity : 0;
     this.cancelViewportUpdate();
-    const loading = this.root.querySelector<HTMLElement>('.page-loading')!; loading.hidden = false;
+    const oldScroll = this.viewport.scrollTop, oldHeight = this.page?.height ?? 0, oldScale = this.scale;
+    const gap = parseFloat(getComputedStyle(this.root.querySelector('.paper-stage')!).rowGap) || 8;
+    const oldCompanion = this.spreadPage;
+    const loading = this.root.querySelector<HTMLElement>('.page-loading')!;
+    loading.hidden = continuousShift !== 0 && (continuousShift !== 1 || this.spreadReadyPageId === this.note.pageIds[index]);
     let failed = false;
     loading.classList.remove('page-load-error'); loading.textContent = '페이지를 불러오는 중…';
     try {
       if (this.page) { this.engine.cancel(); this.companionEngine.cancel(); await this.flush(); }
-      const companionId = this.twoPage ? this.note.pageIds[this.companionIndex(index)] : undefined;
+      const companionId = this.twoPage || this.continuous ? this.note.pageIds[this.companionIndex(index)] : undefined;
       const [page, companion] = await Promise.all([db.pages.get(this.note.pageIds[index]), companionId ? db.pages.get(companionId) : undefined]);
       if (!page) throw new Error('페이지를 찾을 수 없어요.');
+      await Promise.all([this.whitenLegacyPaper(page), this.whitenLegacyPaper(companion)]);
+      if (continuousShift === 1 && oldCompanion?.id === page.id && this.spreadReadyPageId === page.id) {
+        const from = this.root.querySelector<HTMLCanvasElement>('.spread-background')!;
+        const to = this.root.querySelector<HTMLCanvasElement>('#paper-background')!;
+        if (from.width && from.height) { to.width = from.width; to.height = from.height; to.getContext('2d')!.drawImage(from, 0, 0); }
+      }
       this.spreadPage = companion;
-      await loadImages(page); this.displayPage(page, index);
+      await loadImages(page); this.displayPage(page, index, !!continuousShift);
+      if (continuousShift) {
+        this.viewport.scrollTop = Math.max(0, oldScroll + (continuousShift > 0 ? -oldHeight * oldScale - gap : page.height * oldScale + gap));
+        if (this.pan) this.pan.top += continuousShift > 0 ? -oldHeight * oldScale - gap : page.height * oldScale + gap;
+      }
       let rendered = false;
       for (let attempt = 0; attempt < 3 && !rendered; attempt++) rendered = await this.renderBackground();
       if (!rendered) throw new Error('페이지 렌더링이 중단됐어요. 다시 시도해 주세요.');
@@ -300,10 +321,13 @@ export class EditorView {
       loading.classList.add('page-load-error');
       loading.innerHTML = `<div><h2>페이지를 표시하지 못했어요</h2><p>${escape(error instanceof Error ? error.message : '페이지를 다시 열어 주세요.')}</p><div><button class="button secondary" data-action="retry-page">다시 시도</button><button class="button primary" data-action="home">서재로 돌아가기</button></div></div>`;
       console.warn('Page rendering failed; notebook data is preserved.', error);
-    } finally { this.switching = false; loading.hidden = !failed; }
+    } finally {
+      this.switching = false; loading.hidden = !failed;
+      if (!failed && carryVelocity && !this.touches.size && !this.pan) this.coast(carryVelocity);
+    }
     if (!failed && this.engine.options.tool === 'text' && this.textEditor.mode === 'document') this.textEditor.open();
   }
-  private displayPage(page: Page, index: number) {
+  private displayPage(page: Page, index: number, preserveScroll = false) {
     this.index = index; this.page = page; this.engine.load(page);
     if (this.note.lastPageId !== page.id) {
       this.note.lastPageId = page.id;
@@ -313,7 +337,8 @@ export class EditorView {
     }
     this.syncSpreadLayout();
     this.focusEngine(this.engine);
-    this.setScale(this.fit ? this.fitScale() : this.scale, this.fit); this.viewport.scrollTo({ left: 0, top: 0 });
+    this.setScale(this.fit && !preserveScroll ? this.fitScale() : this.scale, this.fit);
+    if (!preserveScroll) this.viewport.scrollTo({ left: 0, top: 0 });
     this.updatePageNavigation();
     this.root.querySelector('#paper-description')!.textContent = page.pdfAssetId ? 'PDF · 원본 위에 필기' : `${Math.round(page.width)} × ${Math.round(page.height)} · ${paperNames[page.paper]}`;
     this.updateHistory();
@@ -332,9 +357,16 @@ export class EditorView {
     const active = this.root.querySelector<HTMLElement>('.paper-sizing')!;
     const otherIndex = this.companionIndex();
     stage.classList.toggle('two-page', this.twoPage);
-    companion.hidden = !this.twoPage || !this.spreadPage;
-    empty.hidden = !this.twoPage || !!this.spreadPage;
-    if (this.twoPage && this.spreadPage && this.companionEngine.page !== this.spreadPage) this.companionEngine.load(this.spreadPage);
+    stage.classList.toggle('continuous', this.continuous);
+    stage.classList.toggle('continuous-last', this.continuous && !this.spreadPage);
+    companion.hidden = !(this.twoPage || this.continuous) || !this.spreadPage;
+    empty.hidden = !(this.twoPage || this.continuous) || !!this.spreadPage;
+    if ((this.twoPage || this.continuous) && this.spreadPage && this.companionEngine.page !== this.spreadPage) {
+      this.spreadReadyPageId = undefined;
+      const canvas = companion.querySelector<HTMLCanvasElement>('.spread-background')!;
+      canvas.width = canvas.height = 0;
+      this.companionEngine.load(this.spreadPage);
+    }
     active.style.order = this.twoPage && this.index % 2 ? '2' : '0';
     companion.style.order = this.twoPage && this.index % 2 ? '0' : '2';
     empty.style.order = '2';
@@ -343,28 +375,48 @@ export class EditorView {
     companion.querySelector('.spread-page-number')!.textContent = String(otherIndex + 1);
     const badge = active.querySelector<HTMLElement>('.spread-page-number')!;
     badge.hidden = !this.twoPage; badge.textContent = String(this.index + 1);
+    companion.querySelector<HTMLElement>('.spread-page-number')!.hidden = !this.twoPage;
     const toggle = this.root.querySelector<HTMLButtonElement>('[data-action=two-page]')!;
     toggle.setAttribute('aria-pressed', String(this.twoPage));
     toggle.setAttribute('aria-label', this.twoPage ? '한 페이지 보기' : '두 페이지 보기');
     toggle.title = this.twoPage ? '한 페이지 보기' : '두 페이지 보기';
+    this.root.querySelector<HTMLButtonElement>('[data-action=continuous-page]')!.setAttribute('aria-pressed', String(this.continuous));
   }
   private async toggleTwoPage() {
-    this.engine.cancel(); this.companionEngine.cancel(); this.twoPage = !this.twoPage;
+    this.engine.cancel(); this.companionEngine.cancel();
+    const enable = !this.twoPage;
+    this.twoPage = enable; this.continuous = false;
     const activeId = this.page.id;
     const enabled = this.twoPage, companionId = enabled ? this.note.pageIds[this.companionIndex()] : undefined;
     this.spreadGeneration++;
     const companion = companionId ? await db.pages.get(companionId) : undefined;
     if (this.twoPage !== enabled || this.page.id !== activeId) return;
+    await this.whitenLegacyPaper(companion);
     this.spreadPage = companion;
     if (!this.twoPage) this.focusEngine(this.engine);
     this.syncSpreadLayout(); this.updatePageNavigation();
     this.setScale(this.fit ? this.fitScale() : this.scale, this.fit);
-    void db.settings.put({ key: 'two-page-view', value: this.twoPage }).catch(report);
+    void db.settings.bulkPut([{ key: 'two-page-view', value: this.twoPage }, { key: 'continuous-page-view', value: false }]).catch(report);
+    void this.renderBackground(); void this.renderSpread(); void this.renderThumbnails();
+  }
+  private async toggleContinuous() {
+    this.engine.cancel(); this.companionEngine.cancel();
+    const enabled = !this.continuous, activeId = this.page.id;
+    this.continuous = enabled; this.twoPage = false; this.spreadGeneration++;
+    const companion = enabled ? await db.pages.get(this.note.pageIds[this.index + 1]) : undefined;
+    if (this.page.id !== activeId || this.continuous !== enabled) return;
+    await this.whitenLegacyPaper(companion);
+    this.spreadPage = companion;
+    this.focusEngine(this.engine);
+    this.syncSpreadLayout(); this.updatePageNavigation();
+    this.setScale(this.fit ? this.fitScale() : this.scale, this.fit);
+    this.viewport.scrollTo({ left: 0, top: 0 });
+    void db.settings.bulkPut([{ key: 'two-page-view', value: false }, { key: 'continuous-page-view', value: enabled }]).catch(report);
     void this.renderBackground(); void this.renderSpread(); void this.renderThumbnails();
   }
   private async renderSpread() {
     const generation = ++this.spreadGeneration, page = this.spreadPage;
-    if (!this.twoPage || !page) return;
+    if (!(this.twoPage || this.continuous) || !page) return;
     const companion = this.root.querySelector<HTMLElement>('.spread-companion')!;
     try {
       await loadImages(page);
@@ -379,6 +431,7 @@ export class EditorView {
       canvas.width = backgroundCanvas.width; canvas.height = backgroundCanvas.height;
       canvas.getContext('2d')!.drawImage(backgroundCanvas, 0, 0);
       backgroundCanvas.width = backgroundCanvas.height = 0;
+      this.spreadReadyPageId = page.id;
       this.companionEngine.resize();
       this.companionDetail.schedule(0);
       companion.classList.remove('spread-error');
@@ -401,12 +454,12 @@ export class EditorView {
     // continuation pages and their note order in one transaction.
     const saved = this.queue.savePages(this.note, [source, ...pages]);
     const companionId = this.note.pageIds[this.companionIndex(this.index + pages.length)];
-    this.spreadPage = this.twoPage ? [source, ...pages].find(page => page.id === companionId) : undefined;
+    this.spreadPage = this.twoPage || this.continuous ? [source, ...pages].find(page => page.id === companionId) : undefined;
     this.displayPage(pages[pages.length - 1], this.index + pages.length);
     this.textEditor.open(undefined, true); run(() => this.renderBackground()); void this.renderSpread();
     run(async () => {
       await saved;
-      if (this.twoPage && !this.spreadPage && companionId) {
+      if ((this.twoPage || this.continuous) && !this.spreadPage && companionId) {
         this.spreadPage = await db.pages.get(companionId); this.syncSpreadLayout();
         if (this.fit) this.setScale(this.fitScale(), true);
         void this.renderSpread();
@@ -487,7 +540,7 @@ export class EditorView {
     // Navigation and PWA updates depend only on durable data. PDF rendering is
     // optional presentation work and must never prevent leaving the editor.
     if (this.page) await this.queue.saveImmutable(this.page);
-    if (this.twoPage && this.spreadPage) await this.queue.saveImmutable(this.spreadPage);
+    if ((this.twoPage || this.continuous) && this.spreadPage) await this.queue.saveImmutable(this.spreadPage);
     await this.queue.flush();
     await this.brushWrites; await this.persistBrushes();
     await this.penWrites; await this.persistPens();
@@ -509,9 +562,9 @@ export class EditorView {
     this.textEditor.setScale(this.scale);
     this.root.querySelector('#zoom-value')!.textContent = `${Math.round(this.scale * 100)}%`;
     if (rasterize) {
-      this.engine.resize(); if (this.twoPage && this.spreadPage) this.companionEngine.resize();
+      this.engine.resize(); if ((this.twoPage || this.continuous) && this.spreadPage) this.companionEngine.resize();
       this.detail.set(this.page, this.scale);
-      this.companionDetail.set(this.twoPage ? this.spreadPage : undefined, this.scale);
+      this.companionDetail.set(this.twoPage || this.continuous ? this.spreadPage : undefined, this.scale);
     }
   }
   private zoom(scale: number) {
@@ -529,7 +582,24 @@ export class EditorView {
       this.viewportFrame = 0; const latest = this.viewportUpdate; this.viewportUpdate = null; latest?.();
     });
   }
+  private stopMomentum() { cancelAnimationFrame(this.momentumFrame); this.momentumFrame = 0; this.momentumVelocity = 0; }
+  private coast(velocity: number) {
+    if (Math.abs(velocity) < .12 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    this.momentumVelocity = velocity;
+    let previous = performance.now();
+    const step = (now: number) => {
+      const elapsed = Math.min(32, now - previous); previous = now;
+      const before = this.viewport.scrollTop;
+      this.viewport.scrollTop += velocity * elapsed;
+      velocity *= Math.exp(-elapsed / 170);
+      this.momentumVelocity = velocity;
+      if (Math.abs(velocity) > .025 && this.viewport.scrollTop !== before && !this.switching) this.momentumFrame = requestAnimationFrame(step);
+      else { this.momentumFrame = 0; this.momentumVelocity = 0; }
+    };
+    this.momentumFrame = requestAnimationFrame(step);
+  }
   private cancelViewportUpdate() {
+    this.stopMomentum();
     clearTimeout(this.zoomTimer); cancelAnimationFrame(this.viewportFrame);
     this.viewportFrame = 0; this.viewportUpdate = null; this.pendingScale = null;
     this.viewport?.classList.remove('zoom-preview');
@@ -538,9 +608,9 @@ export class EditorView {
     clearTimeout(this.zoomTimer); this.zoomTimer = undefined;
     cancelAnimationFrame(this.viewportFrame); this.viewportFrame = 0;
     const latest = this.viewportUpdate; this.viewportUpdate = null; latest?.(); this.pendingScale = null;
-    this.engine.resize(); if (this.twoPage && this.spreadPage) this.companionEngine.resize(); this.viewport.classList.remove('zoom-preview');
+    this.engine.resize(); if ((this.twoPage || this.continuous) && this.spreadPage) this.companionEngine.resize(); this.viewport.classList.remove('zoom-preview');
     this.detail.set(this.page, this.scale);
-    this.companionDetail.set(this.twoPage ? this.spreadPage : undefined, this.scale);
+    this.companionDetail.set(this.twoPage || this.continuous ? this.spreadPage : undefined, this.scale);
     run(() => this.renderBackground()); void this.renderSpread();
   }
   private click(e: Event) {
@@ -549,7 +619,7 @@ export class EditorView {
     const { action, id } = target.dataset;
     if (action && !['color', 'custom-color', 'palette-edit', 'pen-thinner', 'pen-thicker', 'pencil-mode-menu', 'pencil-mode'].includes(action)) this.textEditor.finish();
     if (action === 'home') run(this.home);
-    if (action === 'ghost-pen' || action === 'ghost-eraser' || action === 'laser') this.selectSpecial(action);
+    if (action === 'ghost-pen' || action === 'ghost-eraser') this.selectSpecial(action);
     if (action === 'retry-page') run(() => this.showPage(this.index));
     if (action === 'tab' && id !== this.note.id) run(() => this.open(id!));
     if (action === 'close-tab') run(() => this.closeTab(id!));
@@ -662,6 +732,7 @@ export class EditorView {
       target.setAttribute('aria-expanded', String(!panel.hidden));
     }
     if (action === 'two-page') run(() => this.toggleTwoPage());
+    if (action === 'continuous-page') run(() => this.toggleContinuous());
     if (action === 'page') run(() => this.showPage(Number(id)));
     if (action === 'prev-page') run(() => this.showPage(this.twoPage ? this.spreadStart() - 2 : this.index - 1));
     if (action === 'next-page') run(() => this.showPage(this.twoPage ? this.spreadStart() + 2 : this.index + 1));
@@ -1031,7 +1102,6 @@ export class EditorView {
     this.specialMode = null;
     this.engine.options.ghostPen = false;
     this.engine.options.ghostEraser = false;
-    this.laserPointer?.setEnabled(false);
     this.closePencilMode();
     this.root.querySelector<HTMLElement>('.eraser-picker:popover-open')?.hidePopover();
     if (tool !== 'shape') this.root.querySelector<HTMLElement>('.shape-picker:popover-open')?.hidePopover();
@@ -1064,9 +1134,9 @@ export class EditorView {
     if (tool === 'text' && this.page && !this.switching && this.textEditor.mode === 'document') this.textEditor.open();
     this.syncSpecialButtons();
   }
-  private selectSpecial(mode: 'ghost-pen' | 'ghost-eraser' | 'laser') {
+  private selectSpecial(mode: 'ghost-pen' | 'ghost-eraser') {
     if (mode === 'ghost-pen') this.selectTool(this.selectedPen().tool);
-    else this.selectTool(mode === 'ghost-eraser' ? 'eraser' : 'hand');
+    else this.selectTool('eraser');
     this.specialMode = mode;
     this.engine.options.ghostPen = mode === 'ghost-pen';
     this.engine.options.ghostEraser = mode === 'ghost-eraser';
@@ -1076,10 +1146,8 @@ export class EditorView {
       this.engine.options.color = this.ghostColor;
       this.syncColor(); this.syncInkControl();
     }
-    this.laserPointer?.setEnabled(mode === 'laser');
     this.toolHint = mode === 'ghost-pen' ? '고스트 펜 · 굵기 1.0 고정 · 색상 선택 가능 · 전용 지우개로만 지움'
-      : mode === 'ghost-eraser' ? '고스트 지우개 · 고스트 펜으로 쓴 획만 지움'
-      : '레이저 포인터 · S펜에만 반응 · 노트에 저장되지 않음';
+      : '고스트 지우개 · 고스트 펜으로 쓴 획만 지움';
     const hint = this.root.querySelector<HTMLElement>('#tool-hint'); if (hint) hint.textContent = this.toolHint;
     this.syncSpecialButtons();
   }
@@ -1090,8 +1158,7 @@ export class EditorView {
       button.setAttribute('aria-pressed', String(active));
     });
     const base = this.specialMode === 'ghost-pen' ? this.root.querySelector<HTMLElement>('.pen-tool')
-      : this.specialMode === 'ghost-eraser' ? this.root.querySelector<HTMLElement>('[data-action=tool][data-id=eraser]')
-      : this.specialMode === 'laser' ? this.root.querySelector<HTMLElement>('[data-action=tool][data-id=hand]') : null;
+      : this.specialMode === 'ghost-eraser' ? this.root.querySelector<HTMLElement>('[data-action=tool][data-id=eraser]') : null;
     base?.classList.remove('active'); base?.setAttribute('aria-pressed', 'false');
   }
   private contextOptions() {
@@ -1201,6 +1268,7 @@ export class EditorView {
   private setupGestures() {
     const signal = this.abort.signal;
     this.viewport.addEventListener('pointerdown', e => {
+      this.stopMomentum();
       if (e.defaultPrevented && (this.engine.activePointer !== null || this.companionEngine.activePointer !== null)) return;
       const onSpreadButton = !!(e.target as Element).closest('.spread-empty');
       const inText = !!(e.target as Element).closest('.inline-text-box');
@@ -1222,7 +1290,8 @@ export class EditorView {
       if (inText && this.touches.size < 2) return;
       if ((e.pointerType === 'touch' && !this.engine.options.fingerDrawing && this.touches.size === 1) || this.engine.options.tool === 'hand') {
         if (onSpreadButton) return;
-        this.pan = { id: e.pointerId, x: e.clientX, y: e.clientY, left: this.viewport.scrollLeft, top: this.viewport.scrollTop };
+        this.pan = { id: e.pointerId, x: e.clientX, y: e.clientY, left: this.viewport.scrollLeft, top: this.viewport.scrollTop,
+          lastY: e.clientY, lastTime: e.timeStamp, velocity: 0, overscroll: 0 };
         this.viewport.setPointerCapture(e.pointerId);
       }
     }, { signal });
@@ -1250,6 +1319,10 @@ export class EditorView {
       } else if (this.pan?.id === e.pointerId) {
         const left = this.pan.left - (e.clientX - this.pan.x);
         const top = this.pan.top - (e.clientY - this.pan.y);
+        const elapsed = e.timeStamp - this.pan.lastTime;
+        if (elapsed > 0) this.pan.velocity = this.pan.velocity * .35 + Math.max(-2.5, Math.min(2.5, (this.pan.lastY - e.clientY) / elapsed)) * .65;
+        this.pan.lastY = e.clientY; this.pan.lastTime = e.timeStamp;
+        this.pan.overscroll = Math.max(0, -top);
         this.queueViewportUpdate(() => { this.viewport.scrollLeft = left; this.viewport.scrollTop = top; });
       }
     }, { signal });
@@ -1257,9 +1330,12 @@ export class EditorView {
       this.touches.delete(e.pointerId);
       if (this.touches.size < 2 && this.pinch) { this.pinch = null; this.finishViewportUpdate(); }
       if (this.pan?.id === e.pointerId) {
+        const pan = this.pan;
         cancelAnimationFrame(this.viewportFrame); this.viewportFrame = 0;
         const latest = this.viewportUpdate; this.viewportUpdate = null; latest?.();
         this.pan = null;
+        if (e.type === 'pointerup' && this.continuous && pan.overscroll > 45 && this.index > 0) run(() => this.showPage(this.index - 1, -1));
+        else if (e.type === 'pointerup') this.coast(pan.velocity);
       }
     };
     this.viewport.addEventListener('pointerup', end, { signal }); this.viewport.addEventListener('pointercancel', end, { signal });
@@ -1277,11 +1353,19 @@ export class EditorView {
         clearTimeout(this.zoomTimer); this.zoomTimer = setTimeout(() => this.finishViewportUpdate(), 140);
       }
       // At page boundaries a normal wheel gesture can continue to the adjacent page.
-      else if (Math.abs(e.deltaY) > 45 && !this.switching) {
+      else if (this.continuous && e.deltaY < -20 && this.viewport.scrollTop <= 2 && this.index > 0 && !this.switching) {
+        e.preventDefault(); run(() => this.showPage(this.index - 1, -1));
+      }
+      else if (!this.continuous && Math.abs(e.deltaY) > 45 && !this.switching) {
         const bottom = this.viewport.scrollTop + this.viewport.clientHeight >= this.viewport.scrollHeight - 2;
         if (bottom && e.deltaY > 0 && this.index < this.note.pageIds.length - 1) run(() => this.showPage(this.index + 1));
       }
     }, { signal, passive: false });
+    this.viewport.addEventListener('scroll', () => {
+      if (!this.continuous || this.switching || this.index >= this.note.pageIds.length - 1 || !this.page) return;
+      const threshold = 18 + this.page.height * this.scale + 8;
+      if (this.viewport.scrollTop >= threshold) run(() => this.showPage(this.index + 1, 1));
+    }, { signal, passive: true });
   }
   private setStudyPanel(mode: 'browser' | 'ai' | null) {
     this.studyPanel = mode;
@@ -1315,5 +1399,5 @@ export class EditorView {
       this.syncStudyPanelOverlay();
     } catch (error) { this.setStudyPanel(previous); throw error; }
   }
-  destroy() { this.examMode?.destroy(); this.laserPointer?.destroy(); this.studyTimer?.destroy(); this.studyBrowserObserver?.disconnect(); if (this.studyPanel) void closeNativeStudyPanel().catch(console.error); this.textEditor?.destroy(); this.previews?.destroy(); this.detail?.destroy(); this.companionDetail?.destroy(); this.cancelViewportUpdate(); clearTimeout(this.thumbTimer); clearTimeout(this.temporaryNoticeTimer); clearTimeout(this.companionThumbTimer); clearTimeout(this.brushTimer); clearTimeout(this.penTimer); this.generation++; this.spreadGeneration++; this.engine?.destroy(); this.companionEngine?.destroy(); this.abort.abort(); this.resizeObserver?.disconnect(); }
+  destroy() { this.examMode?.destroy(); this.studyTimer?.destroy(); this.studyBrowserObserver?.disconnect(); if (this.studyPanel) void closeNativeStudyPanel().catch(console.error); this.textEditor?.destroy(); this.previews?.destroy(); this.detail?.destroy(); this.companionDetail?.destroy(); this.cancelViewportUpdate(); clearTimeout(this.thumbTimer); clearTimeout(this.temporaryNoticeTimer); clearTimeout(this.companionThumbTimer); clearTimeout(this.brushTimer); clearTimeout(this.penTimer); this.generation++; this.spreadGeneration++; this.engine?.destroy(); this.companionEngine?.destroy(); this.abort.abort(); this.resizeObserver?.disconnect(); }
 }
