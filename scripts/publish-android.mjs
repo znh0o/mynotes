@@ -36,7 +36,7 @@ if (!release) {
   const revision = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
   release = await api('/releases', 'POST', {
     tag_name: tag, target_commitish: revision, name: `Notelin ${version} — Android`, draft: true, prerelease: false,
-    body: 'Android 설치형 Notelin입니다.\n\n- 여러 페이지를 얇은 간격으로 이어 보는 연속 페이지 모드를 추가했습니다.\n- 손가락으로 종이를 움직일 때 짧은 관성을 적용하고 기본 종이색을 흰색으로 바꿨습니다.\n- 사용 후 멈춤이 보고된 레이저 포인터를 제거했습니다.\n- 인터넷 패널에서 유튜브 재생 설정을 조정하고 유튜브 앱에서 열기 버튼을 추가했습니다.\n\n기존 노트와 로그인 정보는 유지됩니다. 유튜브 재생 재개 동작은 실제 기기에서 확인이 필요합니다.',
+    body: 'Android 설치형 Notelin입니다.\n\n- 손가락으로 종이를 움직일 때 기기의 기본 스크롤과 관성을 사용하도록 바꿨습니다.\n- 연속 페이지를 빠르게 넘길 때 다음 PDF 배경이 지워져 깜빡이던 전환을 고쳤습니다.\n- 손가락 확대, S펜 필기, 사진 이동과 크기 조절을 유지했습니다.\n\n기존 노트와 로그인 정보는 유지됩니다. 갤럭시 탭의 실제 손맛은 설치 후 확인이 필요합니다.',
   });
 }
 for (const [assetName, content, type] of [[name, bytes, 'application/vnd.android.package-archive'], [`${name}.sha256`, Buffer.from(checksum), 'text/plain'], ['Notelin.apk', bytes, 'application/vnd.android.package-archive']]) {

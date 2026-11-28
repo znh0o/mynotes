@@ -301,6 +301,9 @@ html,body,#app,.library-shell,.library-main,.library-content,.modal,.modal-body{
 .paper-stage.two-page .paper-sizing{outline:0}
 .spread-companion{cursor:auto}.spread-companion:hover,.spread-companion:focus-visible{outline:none}
 .spread-companion .spread-live{pointer-events:auto;touch-action:none;cursor:crosshair}
+.paper-viewport,#paper-live,.spread-companion .spread-live{touch-action:pan-x pan-y}
+.finger-drawing .paper-viewport,.finger-drawing #paper-live,.finger-drawing .spread-companion .spread-live{touch-action:none}
+.paper-viewport.image-mode,.image-mode #paper-live,.image-mode .spread-companion .spread-live{touch-action:none}
 .hand-mode .spread-companion .spread-live{cursor:grab}
 @media(max-width:760px){.editor-header{gap:5px}.editor-page-controls .icon-button{width:24px}.editor-page-controls .page-position{min-width:43px;font-size:10px}.editor-header .note-tab>button:first-child{max-width:84px}.editor-header .note-tab>button:first-child span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 

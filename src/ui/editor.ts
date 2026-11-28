@@ -54,6 +54,7 @@ export class EditorView {
   private touches = new Map<number, {x: number; y: number}>();
   private pinch: { distance: number; scale: number; x: number; y: number; scrollX: number; scrollY: number; centerX: number; centerY: number } | null = null;
   private pan: { id: number; x: number; y: number; left: number; top: number; lastY: number; lastTime: number; velocity: number; overscroll: number } | null = null;
+  private nativeTouch: { id: number; y: number; top: number; overscroll: number } | null = null;
   private momentumFrame = 0;
   private momentumVelocity = 0;
   private viewport!: HTMLElement;
@@ -301,13 +302,26 @@ export class EditorView {
       const [page, companion] = await Promise.all([db.pages.get(this.note.pageIds[index]), companionId ? db.pages.get(companionId) : undefined]);
       if (!page) throw new Error('페이지를 찾을 수 없어요.');
       await Promise.all([this.whitenLegacyPaper(page), this.whitenLegacyPaper(companion)]);
+      let preview: HTMLCanvasElement | undefined;
       if (continuousShift === 1 && oldCompanion?.id === page.id && this.spreadReadyPageId === page.id) {
         const from = this.root.querySelector<HTMLCanvasElement>('.spread-background')!;
-        const to = this.root.querySelector<HTMLCanvasElement>('#paper-background')!;
-        if (from.width && from.height) { to.width = from.width; to.height = from.height; to.getContext('2d')!.drawImage(from, 0, 0); }
+        if (from.width && from.height) {
+          preview = document.createElement('canvas');
+          preview.width = from.width; preview.height = from.height;
+          preview.getContext('2d')!.drawImage(from, 0, 0);
+        }
       }
       this.spreadPage = companion;
       await loadImages(page); this.displayPage(page, index, !!continuousShift);
+      // Engine.load and setScale resize the visible canvases. Restore the
+      // already rendered adjacent paper only after those operations, so a
+      // fast page flick never exposes a cleared canvas while PDF renders.
+      if (preview) {
+        const to = this.root.querySelector<HTMLCanvasElement>('#paper-background')!;
+        to.width = preview.width; to.height = preview.height;
+        to.getContext('2d')!.drawImage(preview, 0, 0);
+        preview.width = preview.height = 0;
+      }
       if (continuousShift) {
         this.viewport.scrollTop = Math.max(0, oldScroll + (continuousShift > 0 ? -oldHeight * oldScale - gap : page.height * oldScale + gap));
         if (this.pan) this.pan.top += continuousShift > 0 ? -oldHeight * oldScale - gap : page.height * oldScale + gap;
@@ -788,7 +802,11 @@ export class EditorView {
       this.root.querySelector<HTMLElement>('.pen-edit-darkness-value')!.textContent = `${el.value}%`;
     }
     if (el.id === 'ink-width') this.setInkValue(Number(el.value));
-    if (el.id === 'finger-drawing') { this.engine.options.fingerDrawing = el.checked; toast(el.checked ? '손가락으로도 필기할 수 있어요.' : '손가락은 이동, S펜은 필기에 사용해요.'); }
+    if (el.id === 'finger-drawing') {
+      this.engine.options.fingerDrawing = el.checked;
+      this.root.querySelector('.editor-shell')?.classList.toggle('finger-drawing', el.checked);
+      toast(el.checked ? '손가락으로도 필기할 수 있어요.' : '손가락은 이동, S펜은 필기에 사용해요.');
+    }
     if (el.id === 'samsung-pen-button-toggle') {
       this.engine.options.samsungButtonToggle = el.checked;
       void db.settings.put({ key: 'samsung-pen-button-toggle', value: el.checked }).catch(report);
@@ -1128,6 +1146,7 @@ export class EditorView {
     penButton.innerHTML = `${icon(current.tool === 'pen' ? 'PenLine' : current.tool === 'fountain' ? 'Feather' : 'Pencil', 22)}<span>펜</span>`;
     penButton.style.setProperty('--pen-color', current.color);
     this.viewport.classList.toggle('hand-mode', tool === 'hand');
+    this.viewport.classList.toggle('image-mode', tool === 'image');
     if (isInkTool(tool)) this.restoreBrush(tool); else { this.syncColor(); this.syncInkControl(); }
     const hints: Record<Tool, string> = { pen: '볼펜 · 일정한 굵기 · 선 끝에서 0.6초 멈추면 직선으로', fountain: '만년필 · 필압과 펜촉 방향에 따라 달라지는 굵기', pencil: '연필 · 굵기와 진하기를 직접 조절 · 필압과 관계없이 고정', highlighter: '형광펜 · 펜과 별도 굵기 · 4~32', eraser: '지우개 · 원으로 지우는 범위 표시 · S펜 버튼 안내는 지우개 설정에서', lasso: '올가미 · 둘러싸서 선택한 다음 드래그로 이동', shape: '도형 · 드래그로 반듯한 도형 그리기', text: '타이핑 · 손글씨와 관계없이 페이지 여백 안에서 이어 쓰기 · 본문과 별도 글상자 전환', image: '사진 · 팝업에서 추가 · 사진을 눌러 이동하고 모서리로 크기 조절', hand: '이동 · 드래그로 종이 이동, 두 손가락으로 확대' };
     this.toolHint = hints[tool];
@@ -1267,6 +1286,55 @@ export class EditorView {
   }
   private setupGestures() {
     const signal = this.abort.signal;
+    this.viewport.addEventListener('touchstart', e => {
+      if (this.engine.options.fingerDrawing) return;
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        this.nativeTouch = null;
+        this.cancelViewportUpdate(); this.viewport.classList.add('zoom-preview');
+        this.detail.suspend(); this.companionDetail.suspend();
+        this.engine.cancel(); this.companionEngine.cancel();
+        const [a, b] = [e.touches[0], e.touches[1]], r = this.viewport.getBoundingClientRect();
+        this.pinch = { distance: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY), scale: this.scale,
+          x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2,
+          scrollX: this.viewport.scrollLeft, scrollY: this.viewport.scrollTop,
+          centerX: (a.clientX + b.clientX) / 2 - r.left, centerY: (a.clientY + b.clientY) / 2 - r.top };
+      } else if (e.touches.length === 1) {
+        if (this.engine.options.tool === 'image') { this.nativeTouch = null; return; }
+        const touch = e.touches[0];
+        if (this.palmGuard.rejectNavigationTouch({ pointerType: 'touch', width: touch.radiusX * 2, height: touch.radiusY * 2 })) {
+          e.preventDefault(); return;
+        }
+        this.nativeTouch = { id: touch.identifier, y: touch.clientY, top: this.viewport.scrollTop, overscroll: 0 };
+      }
+    }, { signal, passive: false });
+    this.viewport.addEventListener('touchmove', e => {
+      if (this.engine.options.fingerDrawing) return;
+      if (this.pinch && e.touches.length === 2) {
+        e.preventDefault();
+        const [a, b] = [e.touches[0], e.touches[1]], p = this.pinch;
+        this.queueViewportUpdate(() => {
+          this.setScale(p.scale * Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) / Math.max(1, p.distance), false, false);
+          const ratio = this.scale / p.scale;
+          this.viewport.scrollLeft = (p.scrollX + p.centerX) * ratio - p.centerX - ((a.clientX + b.clientX) / 2 - p.x);
+          this.viewport.scrollTop = (p.scrollY + p.centerY) * ratio - p.centerY - ((a.clientY + b.clientY) / 2 - p.y);
+        });
+      } else if (this.nativeTouch && e.touches.length === 1 && this.nativeTouch.top <= 2) {
+        const touch = e.touches[0];
+        if (touch.identifier === this.nativeTouch.id) this.nativeTouch.overscroll = Math.max(this.nativeTouch.overscroll, touch.clientY - this.nativeTouch.y);
+      }
+    }, { signal, passive: false });
+    const endNativeTouch = (e: TouchEvent) => {
+      if (this.engine.options.fingerDrawing) return;
+      if (this.pinch && e.touches.length < 2) { this.pinch = null; this.finishViewportUpdate(); }
+      if (this.nativeTouch && e.changedTouches[0]?.identifier === this.nativeTouch.id) {
+        const touch = this.nativeTouch; this.nativeTouch = null;
+        if (e.type === 'touchend' && this.continuous && touch.overscroll > 55 && this.viewport.scrollTop <= 2 && this.index > 0)
+          run(() => this.showPage(this.index - 1, -1));
+      }
+    };
+    this.viewport.addEventListener('touchend', endNativeTouch, { signal });
+    this.viewport.addEventListener('touchcancel', endNativeTouch, { signal });
     this.viewport.addEventListener('pointerdown', e => {
       this.stopMomentum();
       if (e.defaultPrevented && (this.engine.activePointer !== null || this.companionEngine.activePointer !== null)) return;
@@ -1277,6 +1345,7 @@ export class EditorView {
       if (e.pointerType === 'touch') {
         if (this.palmGuard.rejectNavigationTouch(e)) return;
         if ((this.engine.activePointer !== null || this.companionEngine.activePointer !== null) && !this.engine.options.fingerDrawing) return;
+        if (!this.engine.options.fingerDrawing) return;
         this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (this.touches.size === 2) {
           this.cancelViewportUpdate(); this.viewport.classList.add('zoom-preview');
@@ -1288,7 +1357,7 @@ export class EditorView {
         }
       }
       if (inText && this.touches.size < 2) return;
-      if ((e.pointerType === 'touch' && !this.engine.options.fingerDrawing && this.touches.size === 1) || this.engine.options.tool === 'hand') {
+      if (this.engine.options.tool === 'hand' && e.pointerType !== 'touch') {
         if (onSpreadButton) return;
         this.pan = { id: e.pointerId, x: e.clientX, y: e.clientY, left: this.viewport.scrollLeft, top: this.viewport.scrollTop,
           lastY: e.clientY, lastTime: e.timeStamp, velocity: 0, overscroll: 0 };
