@@ -74,6 +74,24 @@ test('zoomed PDF and ink use a sharp visible tile instead of enlarging the cappe
   await setInkColor(page, '#1260ec');
   const paper = (await page.locator('#paper-live').boundingBox())!;
   const sharp = page.locator('.paper-surface .paper-sharp-live');
+  await page.evaluate(() => {
+    (window as any).largeLiveCopies = 0;
+    (window as any).largeLiveClears = 0;
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+    (CanvasRenderingContext2D.prototype as any).drawImage = function (this: CanvasRenderingContext2D, ...args: any[]) {
+      if ((this.canvas as HTMLCanvasElement).id === 'paper-ink' && args[0] instanceof HTMLCanvasElement && args[0].id === 'paper-live') {
+        (window as any).largeLiveCopies++;
+      }
+      return (drawImage as any).apply(this, args);
+    };
+    const clearRect = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function (x, y, width, height) {
+      if ((this.canvas as HTMLCanvasElement).id === 'paper-live' && width >= this.canvas.width && height >= this.canvas.height) {
+        (window as any).largeLiveClears++;
+      }
+      return clearRect.call(this, x, y, width, height);
+    };
+  });
   const pen = await context.newCDPSession(page);
   await pen.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType: 'pen', button: 'left', buttons: 1,
     force: .5, x: paper.x + 360, y: paper.y + 320, clickCount: 1 });
@@ -96,6 +114,8 @@ test('zoomed PDF and ink use a sharp visible tile instead of enlarging the cappe
   await pen.detach();
   await expect(sharp).toBeHidden();
   await expect(page.locator('#paper-live')).toHaveCSS('opacity', '1');
+  expect(await page.evaluate(() => ({ copies: (window as any).largeLiveCopies, clears: (window as any).largeLiveClears })))
+    .toEqual({ copies: 0, clears: 0 });
   await expect.poll(() => detail.evaluate((canvas: HTMLCanvasElement) => {
     const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
     let blue = 0;

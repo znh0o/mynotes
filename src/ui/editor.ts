@@ -3,6 +3,7 @@ import { newPage, paperNames, uid, type Item, type Note, type Page, type Paper, 
 import { documentFrame, splitDocument, textFont } from '../engine/text';
 import { background, exportPDF, loadImages, thumbnail } from '../data/pdf';
 import { InkEngine } from '../engine/InkEngine';
+import type { InkRect } from '../engine/geometry';
 import { button, contextMenu, escape, icon, modal, pickFile, report, run, toast, confirmAction } from './common';
 import { isAppReloadApproved } from '../pwa/navigation';
 import { PagePreviews } from './page-previews';
@@ -160,18 +161,18 @@ export class EditorView {
     }, { signal: this.abort.signal });
     this.viewport = this.root.querySelector('.paper-viewport')!;
     this.laserPointer = new LaserPointer(this.viewport);
-    this.engine = new InkEngine(this.root.querySelector('#paper-ink')!, this.root.querySelector('#paper-live')!, () => this.changed(), count => this.showSelection(count, this.engine),
+    this.engine = new InkEngine(this.root.querySelector('#paper-ink')!, this.root.querySelector('#paper-live')!, region => this.changed(this.page, region), count => this.showSelection(count, this.engine),
       (p, tool) => this.insert(p, tool), () => toast('직선으로 정리했어요. 펜을 댄 채 끝점을 움직일 수 있어요.'), () => this.togglePenEraser());
     this.companionEngine = new InkEngine(this.root.querySelector('.spread-ink')!, this.root.querySelector('.spread-live')!,
-      () => this.changed(this.companionEngine.page), count => this.showSelection(count, this.companionEngine),
+      region => this.changed(this.companionEngine.page, region), count => this.showSelection(count, this.companionEngine),
       (p, tool) => run(async () => { const index = this.companionIndex(); await this.showPage(index); if (this.index === index) this.insert(p, tool); }),
       () => toast('직선으로 정리했어요. 펜을 댄 채 끝점을 움직일 수 있어요.'), () => this.togglePenEraser());
     this.detail = new DetailRenderer(this.root.querySelector('.paper-surface')!, this.root.querySelector('#paper-live')!,
       this.viewport, this.root.querySelector('#paper-background')!, this.root.querySelector('#paper-ink')!, report);
     this.companionDetail = new DetailRenderer(this.root.querySelector('.spread-companion')!, this.root.querySelector('.spread-live')!,
       this.viewport, this.root.querySelector('.spread-background')!, this.root.querySelector('.spread-ink')!, report);
-    this.engine.setSharpPreview((item, recompute) => this.detail.preview(item, recompute));
-    this.companionEngine.setSharpPreview((item, recompute) => this.companionDetail.preview(item, recompute));
+    this.engine.setSharpPreview((item, recompute) => this.detail.preview(item, recompute), stroke => this.detail.commitPreview(stroke));
+    this.companionEngine.setSharpPreview((item, recompute) => this.companionDetail.preview(item, recompute), stroke => this.companionDetail.commitPreview(stroke));
     this.engine.setPalmGuard(this.palmGuard); this.companionEngine.setPalmGuard(this.palmGuard);
     this.engine.setInkRendered((page, region) => this.detail.refreshInk(page, region));
     this.companionEngine.setInkRendered((page, region) => this.companionDetail.refreshInk(page, region));
@@ -453,10 +454,10 @@ export class EditorView {
     }
     this.updateHistory();
   }
-  private changed(page = this.page) {
+  private changed(page = this.page, region?: InkRect) {
     this.updateHistory();
-    if (page.id === this.page.id) this.detail.refreshInk(page);
-    else this.companionDetail.refreshInk(page);
+    if (page.id === this.page.id) this.detail.refreshInk(page, region);
+    else this.companionDetail.refreshInk(page, region);
     page.thumbnail = undefined;
     void this.queue.saveImmutable(page).catch(report);
     if (this.root.querySelector<HTMLElement>('.page-sidebar')!.hidden) return;

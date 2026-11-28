@@ -70,17 +70,26 @@ export class DetailRenderer {
     if (release) this.sharpLive.width = this.sharpLive.height = 0;
     else if (wasVisible && this.sharpLive.width) {
       const ctx = this.sharpLive.getContext('2d')!;
-      ctx.resetTransform(); ctx.clearRect(0, 0, this.sharpLive.width, this.sharpLive.height);
+      const item = this.currentPreview, tile = this.tile;
+      ctx.resetTransform();
+      if (item && tile) {
+        const box = paintBounds(item);
+        const x = Math.max(0, Math.floor((box.x - tile.x) * tile.ratio) - 2);
+        const y = Math.max(0, Math.floor((box.y - tile.y) * tile.ratio) - 2);
+        const right = Math.min(this.sharpLive.width, Math.ceil((box.x + box.w - tile.x) * tile.ratio) + 2);
+        const bottom = Math.min(this.sharpLive.height, Math.ceil((box.y + box.h - tile.y) * tile.ratio) + 2);
+        if (right > x && bottom > y) ctx.clearRect(x, y, right - x, bottom - y);
+      } else ctx.clearRect(0, 0, this.sharpLive.width, this.sharpLive.height);
     }
   }
 
-  preview(item: Stroke | ShapeItem | null, recompute = false) {
+  preview(item: Stroke | ShapeItem | null, recompute = false): boolean {
     if (recompute || item && this.currentPreview && item !== this.currentPreview) this.clearPreview();
-    this.currentPreview = item ?? undefined;
     const tile = this.tile;
     if (!item || !tile || this.canvas.hidden || this.viewport.classList.contains('zoom-preview')) {
-      this.clearPreview(); return;
+      this.clearPreview(); this.currentPreview = undefined; return false;
     }
+    this.currentPreview = item;
     if (this.sharpLive.width !== this.canvas.width || this.sharpLive.height !== this.canvas.height) {
       this.sharpLive.width = this.canvas.width; this.sharpLive.height = this.canvas.height;
       this.sharpStroke.reset();
@@ -96,6 +105,11 @@ export class DetailRenderer {
     }
     this.sharpLive.hidden = false;
     this.live.style.opacity = '0';
+    return true;
+  }
+
+  commitPreview(stroke: Stroke) {
+    return this.currentPreview === stroke && this.sharpStroke.commit(stroke);
   }
 
   suspend() {
@@ -118,19 +132,17 @@ export class DetailRenderer {
     if (this.tile?.pageId !== page.id || this.page?.id !== page.id) return;
     const tile = this.tile, ctx = this.canvas.getContext('2d')!;
     if (region && !overlaps(tile, region)) return;
-    if (region) {
-      const x = Math.floor((region.x - tile.x) * tile.ratio) / tile.ratio + tile.x;
-      const y = Math.floor((region.y - tile.y) * tile.ratio) / tile.ratio + tile.y;
-      region = { x, y, w: Math.ceil((region.x + region.w - tile.x) * tile.ratio) / tile.ratio + tile.x - x,
-        h: Math.ceil((region.y + region.h - tile.y) * tile.ratio) / tile.ratio + tile.y - y };
-    }
+    const x0 = region ? Math.max(0, Math.floor((region.x - tile.x) * tile.ratio) - 2) : 0;
+    const y0 = region ? Math.max(0, Math.floor((region.y - tile.y) * tile.ratio) - 2) : 0;
+    const x1 = region ? Math.min(this.canvas.width, Math.ceil((region.x + region.w - tile.x) * tile.ratio) + 2) : this.canvas.width;
+    const y1 = region ? Math.min(this.canvas.height, Math.ceil((region.y + region.h - tile.y) * tile.ratio) + 2) : this.canvas.height;
+    if (x1 <= x0 || y1 <= y0) return;
     ctx.save();
     if (region) {
-      ctx.setTransform(tile.ratio, 0, 0, tile.ratio, -tile.x * tile.ratio, -tile.y * tile.ratio);
-      ctx.beginPath(); ctx.rect(region.x, region.y, region.w, region.h); ctx.clip();
+      ctx.resetTransform(); ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, y1 - y0); ctx.clip();
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(tile.background, 0, 0);
+    ctx.resetTransform();
+    ctx.drawImage(tile.background, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
     ctx.setTransform(tile.ratio, 0, 0, tile.ratio, -tile.x * tile.ratio, -tile.y * tile.ratio);
     drawItems(ctx, region ? page.items.filter(item => overlaps(paintBounds(item), region)) : page.items);
     ctx.restore();

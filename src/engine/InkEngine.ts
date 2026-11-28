@@ -46,11 +46,14 @@ export class InkEngine {
   private textSession?: { id: string; before: Item[] };
   private eraserCursor: EraserCursor;
   private samsungButton = new SamsungPenToggle();
-  private sharpPreview?: (item: Stroke | ShapeItem | null, recompute?: boolean) => void;
+  private sharpPreview?: (item: Stroke | ShapeItem | null, recompute?: boolean) => boolean;
+  private commitSharpPreview?: (stroke: Stroke) => boolean;
+  private detailPreviewActive = false;
+  private basePreviewDirty = false;
   private palmGuard?: PalmRejection;
   private outsidePens = new Set<number>();
   constructor(private ink: HTMLCanvasElement, private live: HTMLCanvasElement,
-    private changed: () => void, private selection: (count: number) => void,
+    private changed: (region?: InkRect) => void, private selection: (count: number) => void,
     private insert: (point: Point, tool: Tool) => void, private straightened: () => void = () => {},
     private toggleEraser: () => void = () => {}) {
     const options = { signal: this.abort.signal };
@@ -93,7 +96,8 @@ export class InkEngine {
     this.samsungButton.reset(); this.cancel(); this.page = page; this.selected.clear(); this.selection(0);
     this.history = []; this.future = []; this.resize(true);
   }
-  setSharpPreview(draw: (item: Stroke | ShapeItem | null, recompute?: boolean) => void) { this.sharpPreview = draw; }
+  setSharpPreview(draw: (item: Stroke | ShapeItem | null, recompute?: boolean) => boolean,
+    commit?: (stroke: Stroke) => boolean) { this.sharpPreview = draw; this.commitSharpPreview = commit; }
   setPalmGuard(guard: PalmRejection) { this.palmGuard = guard; }
   setInkRendered(draw: (page: Page, region?: InkRect) => void) { this.inkRendered = draw; }
   resize(force = false) {
@@ -114,7 +118,7 @@ export class InkEngine {
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
     }
-    this.liveStroke.reset(); this.sharpPreview?.(null); this.render(); this.preview();
+    this.liveStroke.reset(); this.detailPreviewActive = false; this.basePreviewDirty = false; this.sharpPreview?.(null); this.render(); this.preview();
   }
   point(e: PointerEvent): Point {
     const r = this.inputRect ?? this.live.getBoundingClientRect();
@@ -141,11 +145,31 @@ export class InkEngine {
     drawItems(ctx, items); ctx.restore(); this.inkRendered?.(this.page, region);
   }
   private preview() {
+    const sharpChecked = !!this.stroke && !this.straightSource && !this.lasso.length && !this.selected.size;
+    if (sharpChecked && this.sharpPreview?.(this.stroke)) {
+      // The visible detail tile already paints this stroke at screen density.
+      // Avoid drawing it again into the much larger full-page live canvas.
+      if (!this.detailPreviewActive) { this.liveStroke.reset(); this.detailPreviewActive = true; }
+      return;
+    }
+    if (this.detailPreviewActive) {
+      // A tile can disappear while panning. Rebuild the base preview once so
+      // the stroke remains visible immediately when the tile is released.
+      this.detailPreviewActive = false; this.liveStroke.reset();
+      if (!this.stroke && !this.shape && !this.lasso.length && !this.selected.size) {
+        if (this.basePreviewDirty) this.context(this.live);
+        this.basePreviewDirty = false;
+        this.sharpPreview?.(null); return;
+      }
+      const ctx = this.context(this.live);
+      if (this.stroke) { drawItem(ctx, this.stroke); this.basePreviewDirty = true; }
+    }
     if (this.stroke && !this.straightSource && this.liveStroke.draw(this.context(this.live, false), this.stroke, this.ratio)) {
-      this.sharpPreview?.(this.stroke); return;
+      this.basePreviewDirty = true; return;
     }
     this.liveStroke.reset();
     const ctx = this.context(this.live);
+    this.basePreviewDirty = !!this.stroke;
     if (this.stroke) drawItem(ctx, this.stroke);
     if (this.shape) drawItem(ctx, this.shape);
     ctx.save();
@@ -163,7 +187,7 @@ export class InkEngine {
       for (const p of corners) { ctx.beginPath(); ctx.arc(p.x, p.y, radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
     }
     ctx.restore();
-    this.sharpPreview?.(this.stroke ?? this.shape, !!this.straightSource);
+    if (!sharpChecked) this.sharpPreview?.(this.stroke ?? this.shape, !!this.straightSource);
   }
   private schedule() { if (!this.frame) this.frame = requestAnimationFrame(() => {
     this.frame = 0;
@@ -185,10 +209,10 @@ export class InkEngine {
     this.page.items = this.page.items.map(item => this.selected.has(item.id) ? structuredClone(item) : item);
     return this.page.items.filter(item => this.selected.has(item.id));
   }
-  private commit() {
+  private commit(region?: InkRect) {
     if (!this.before) return;
     this.history.push(this.before); if (this.history.length > 40) this.history.shift();
-    this.future = []; this.before = null; this.page.revision++; this.changed();
+    this.future = []; this.before = null; this.page.revision++; this.changed(region);
   }
   mutate(fn: () => void) { this.checkpoint(); fn(); this.commit(); this.render(); this.preview(); }
   beginText(id: string) {
@@ -331,7 +355,7 @@ export class InkEngine {
     if (this.shape && Math.abs(this.shape.w) + Math.abs(this.shape.h) > 2) this.page.items.push(this.shape);
     clearTimeout(this.holdTimer); this.holdTimer = undefined; this.holdAnchor = undefined; this.straightSource = undefined;
     this.stroke = null; this.shape = null; this.lasso = []; this.moving = false;
-    this.liveStroke.reset(); this.context(this.live); this.start = this.last = p;
+    this.liveStroke.reset(); this.context(this.live); this.basePreviewDirty = false; this.start = this.last = p;
     this.beginSegment(tool, p); this.dirtyInk = true; this.dirtyRegion = null;
   }
   private armStraightLine(point: Point) {
@@ -398,11 +422,12 @@ export class InkEngine {
     if (this.stroke) {
       this.preview();
       const ctx = this.context(this.ink, false);
-      if (this.liveStroke.commit(this.stroke)) {
-        ctx.save(); ctx.resetTransform(); ctx.drawImage(this.live, 0, 0); ctx.restore();
-      } else drawItem(ctx, this.stroke);
+      if (this.detailPreviewActive) this.commitSharpPreview?.(this.stroke);
+      else this.liveStroke.commit(this.stroke);
+      drawItem(ctx, this.stroke);
     } else if (this.shape && Math.abs(this.shape.w) + Math.abs(this.shape.h) > 2) drawItem(this.context(this.ink, false), this.shape);
     else this.render();
+    const committedRegion = this.stroke ? paintBounds(this.stroke) : this.shape ? paintBounds(this.shape) : undefined;
     if (this.stroke) this.page.items.push(this.stroke);
     if (this.shape && Math.abs(this.shape.w) + Math.abs(this.shape.h) > 2) this.page.items.push(this.shape);
     if (this.imageGesture) {
@@ -419,7 +444,7 @@ export class InkEngine {
       this.before = null; this.selection(this.selected.size);
     } else {
       if (this.gestureTool === 'eraser' && this.before?.length === this.page.items.length && this.before.every((item, i) => item === this.page.items[i])) this.before = null;
-      this.commit();
+      this.commit(committedRegion);
     }
     this.stroke = null; this.shape = null; this.lasso = []; this.moving = false; this.imageGesture = undefined; this.straightSource = undefined;
     this.activePointer = null; this.gestureTool = null; this.inputRect = undefined; this.dirtyInk = false; this.preview();
