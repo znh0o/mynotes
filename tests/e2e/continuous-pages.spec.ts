@@ -79,6 +79,47 @@ test('continuous pages scroll vertically, accept ink, and remember the view', as
   await expect(page.locator('.paper-stage')).not.toHaveClass(/continuous/);
 });
 
+test('continuous view reopens a single-page note and a note last viewed on its final page', async ({ page }) => {
+  await page.goto('./');
+  await page.getByRole('button', { name: '새 노트', exact: true }).click();
+  await page.locator('[name=title]').fill('마지막 페이지 복구');
+  await page.getByRole('button', { name: '노트 만들기', exact: true }).click();
+  await expect(page.locator('.page-loading')).toBeHidden();
+  await page.getByRole('button', { name: '보기 옵션' }).click();
+  await page.locator('[data-action=continuous-page]').click();
+  await expect(page.locator('.continuous-slot')).toHaveCount(1);
+  await expect(page.locator('.spread-companion')).toBeHidden();
+  await page.getByRole('button', { name: '서재로 돌아가기' }).click();
+  await page.getByRole('button', { name: '마지막 페이지 복구 열기' }).click();
+  await expect(page.locator('.page-loading')).toBeHidden();
+  await expect(page.locator('.page-position')).toHaveText('1 / 1');
+  await page.getByRole('button', { name: '페이지 추가', exact: true }).last().click();
+  await expect(page.locator('.page-loading')).toBeHidden();
+  await expect(page.locator('.page-position')).toHaveText('2 / 2');
+  await page.getByRole('button', { name: '서재로 돌아가기' }).click();
+  await page.getByRole('button', { name: '마지막 페이지 복구 열기' }).click();
+  await expect(page.locator('.page-loading')).toBeHidden();
+  await expect(page.locator('.page-position')).toHaveText('2 / 2');
+  await expect(page.locator('.continuous-slot')).toHaveCount(2);
+  const viewport = page.locator('.paper-viewport');
+  await viewport.dispatchEvent('wheel', { deltaY: 3000, ctrlKey: true });
+  await expect(page.locator('#zoom-value')).toHaveText('20%');
+  await viewport.dispatchEvent('wheel', { deltaY: -3000, ctrlKey: true });
+  await expect(page.locator('#zoom-value')).toHaveText('400%');
+  await expect.poll(() => page.locator('#paper-background').evaluate(el => {
+    const canvas = el as HTMLCanvasElement;
+    return canvas.width * canvas.height;
+  })).toBeGreaterThan(0);
+  expect(await page.locator('#paper-ink').evaluate(el => {
+    const canvas = el as HTMLCanvasElement;
+    return canvas.width * canvas.height;
+  })).toBeLessThan(6100000);
+  await page.getByRole('button', { name: '서재로 돌아가기' }).click();
+  await page.getByRole('button', { name: '마지막 페이지 복구 열기' }).click();
+  await expect(page.locator('.page-loading')).toBeHidden();
+  await expect(page.locator('.page-position')).toHaveText('2 / 2');
+});
+
 test('new paper is white and native finger scrolling keeps its fling and pinch', async ({ page, context }) => {
   await page.goto('./');
   await page.getByRole('button', { name: '새 노트', exact: true }).click();

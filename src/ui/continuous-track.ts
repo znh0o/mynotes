@@ -18,7 +18,7 @@ export class ContinuousTrack {
     private ids: string[], private scale: () => number) {}
 
   private pixelRatio(page: Page) {
-    const budget = document.documentElement.dataset.deviceUi === 'phone' ? 1200000 : 2400000;
+    const budget = document.documentElement.dataset.deviceUi === 'phone' ? 600000 : 1200000;
     return Math.min(Math.max(1, this.scale() * devicePixelRatio), Math.sqrt(budget / (page.width * page.height)));
   }
 
@@ -68,7 +68,9 @@ export class ContinuousTrack {
 
   place(active: HTMLElement, companion: HTMLElement, index: number) {
     this.slots[index]?.append(active);
-    this.slots[index + 1]?.append(companion);
+    // The last sheet has no following slot. Keep the hidden companion inside
+    // the editor DOM so page setup and cleanup can still find its canvases.
+    (this.slots[index + 1] || this.stage).append(companion);
     this.slots.forEach((slot, i) => slot.classList.toggle('editing', i === index || i === index + 1));
   }
 

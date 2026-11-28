@@ -36,7 +36,7 @@ if (!release) {
   const revision = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
   release = await api('/releases', 'POST', {
     tag_name: tag, target_commitish: revision, name: `Notelin ${version} — Android`, draft: true, prerelease: false,
-    body: 'Android 설치형 Notelin입니다.\n\n- 연속 보기에서 모든 페이지의 위치를 고정해 위아래로 스크롤할 때 멈추거나 튀는 현상을 줄였습니다.\n- 가까운 PDF 페이지를 미리 그려 페이지가 바뀔 때 백지가 나타나는 현상을 줄였습니다.\n- 기존 필기와 노트, 로그인 정보는 그대로 유지됩니다.\n\n갤럭시 탭의 실제 스크롤 감각은 설치 후 확인이 필요합니다.',
+    body: 'Android 설치형 Notelin입니다.\n\n- 연속 보기의 마지막 페이지 또는 한 페이지 노트를 다시 열지 못하던 오류를 고쳤습니다.\n- 크게 확대할 때 연속 보기의 캔버스 메모리 사용량을 줄였습니다.\n- 기존 필기, PDF, 노트 데이터와 로그인 정보는 삭제하거나 초기화하지 않습니다.\n\n기존 APK 위에 업데이트해 주세요. 앱 삭제나 앱 데이터 초기화는 하지 마세요.',
   });
 }
 for (const [assetName, content, type] of [[name, bytes, 'application/vnd.android.package-archive'], [`${name}.sha256`, Buffer.from(checksum), 'text/plain'], ['Notelin.apk', bytes, 'application/vnd.android.package-archive']]) {

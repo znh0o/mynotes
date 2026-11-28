@@ -109,7 +109,9 @@ export class InkEngine {
     const target = Math.max(1, physicalWidth / this.page.width);
     // Keep ink at native display density on large tablets when possible.
     // The pixel cap still bounds the two canvas layers (and the second page).
-    const pixelBudget = document.documentElement.dataset.deviceUi === 'phone' ? 5000000 : 18000000;
+    const phone = document.documentElement.dataset.deviceUi === 'phone';
+    const continuous = !!this.live.closest('.paper-stage.continuous');
+    const pixelBudget = continuous ? (phone ? 2000000 : 6000000) : phone ? 5000000 : 18000000;
     const ratio = Math.min(target, Math.sqrt(pixelBudget / (this.page.width * this.page.height)));
     const width = Math.ceil(this.page.width * ratio), height = Math.ceil(this.page.height * ratio);
     if (!force && this.ink.width === width && this.ink.height === height && this.live.width === width && this.live.height === height) return;

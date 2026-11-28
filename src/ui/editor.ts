@@ -438,7 +438,8 @@ export class EditorView {
     this.engine.cancel(); this.companionEngine.cancel();
     const enabled = !this.continuous, activeId = this.page.id;
     this.continuous = enabled; this.twoPage = false; this.spreadGeneration++;
-    const companion = enabled ? await db.pages.get(this.note.pageIds[this.index + 1]) : undefined;
+    const nextId = enabled ? this.note.pageIds[this.index + 1] : undefined;
+    const companion = nextId ? await db.pages.get(nextId) : undefined;
     if (this.page.id !== activeId || this.continuous !== enabled) return;
     await this.whitenLegacyPaper(companion);
     this.spreadPage = companion;
@@ -457,7 +458,8 @@ export class EditorView {
     const companion = this.root.querySelector<HTMLElement>('.spread-companion')!;
     try {
       await loadImages(page);
-      const pixelBudget = document.documentElement.dataset.deviceUi === 'phone' ? 4000000 : 8000000;
+      const phone = document.documentElement.dataset.deviceUi === 'phone';
+      const pixelBudget = this.continuous ? (phone ? 2000000 : 4000000) : phone ? 4000000 : 8000000;
       const ratio = Math.min(Math.max(1, this.scale * devicePixelRatio), Math.sqrt(pixelBudget / (page.width * page.height)));
       const backgroundCanvas = document.createElement('canvas'); await background(backgroundCanvas, page, ratio);
       if (generation !== this.spreadGeneration || this.abort.signal.aborted) {
@@ -511,7 +513,8 @@ export class EditorView {
   }
   private async renderBackground(): Promise<boolean> {
     const generation = ++this.generation, p = this.page, temp = document.createElement('canvas');
-    const pixelBudget = document.documentElement.dataset.deviceUi === 'phone' ? 5000000 : 10000000;
+    const phone = document.documentElement.dataset.deviceUi === 'phone';
+    const pixelBudget = this.continuous ? (phone ? 2000000 : 4000000) : phone ? 5000000 : 10000000;
     const ratio = Math.min(Math.max(1, this.scale * devicePixelRatio), Math.sqrt(pixelBudget / (p.width * p.height)));
     try { await background(temp, p, ratio); }
     catch (error) { temp.width = temp.height = 0; throw error; }
