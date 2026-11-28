@@ -118,6 +118,9 @@ test('continuous view reopens a single-page note and a note last viewed on its f
   await page.getByRole('button', { name: '마지막 페이지 복구 열기' }).click();
   await expect(page.locator('.page-loading')).toBeHidden();
   await expect(page.locator('.page-position')).toHaveText('2 / 2');
+  await page.getByRole('button', { name: '이전 페이지' }).click();
+  await expect(page.locator('.page-loading')).toBeHidden();
+  await expect(page.locator('.page-position')).toHaveText('1 / 2');
 });
 
 test('new paper is white and native finger scrolling keeps its fling and pinch', async ({ page, context }) => {

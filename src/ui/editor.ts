@@ -318,7 +318,7 @@ export class EditorView {
         if (this.continuousTrack?.matches(this.note.pageIds)) {
           if (this.page?.id === this.note.pageIds[this.index]) this.continuousTrack.capture(this.index,
             this.root.querySelector('#paper-background')!, this.root.querySelector('#paper-ink')!, this.page);
-          if (oldCompanion?.id === this.note.pageIds[this.index + 1] && this.spreadReadyPageId === oldCompanion.id) this.continuousTrack.capture(this.index + 1,
+          if (oldCompanion && oldCompanion.id === this.note.pageIds[this.index + 1] && this.spreadReadyPageId === oldCompanion.id) this.continuousTrack.capture(this.index + 1,
             this.root.querySelector('.spread-background')!, this.root.querySelector('.spread-ink')!, oldCompanion);
         } else await this.createContinuousTrack(index);
       }
