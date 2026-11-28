@@ -36,7 +36,7 @@ if (!release) {
   const revision = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
   release = await api('/releases', 'POST', {
     tag_name: tag, target_commitish: revision, name: `Notelin ${version} — Android`, draft: true, prerelease: false,
-    body: 'Android 설치형 Notelin입니다.\n\n- 손가락으로 종이를 움직일 때 기기의 기본 스크롤과 관성을 사용하도록 바꿨습니다.\n- 연속 페이지를 빠르게 넘길 때 다음 PDF 배경이 지워져 깜빡이던 전환을 고쳤습니다.\n- 손가락 확대, S펜 필기, 사진 이동과 크기 조절을 유지했습니다.\n\n기존 노트와 로그인 정보는 유지됩니다. 갤럭시 탭의 실제 손맛은 설치 후 확인이 필요합니다.',
+    body: 'Android 설치형 Notelin입니다.\n\n- 연속 보기에서 모든 페이지의 위치를 고정해 위아래로 스크롤할 때 멈추거나 튀는 현상을 줄였습니다.\n- 가까운 PDF 페이지를 미리 그려 페이지가 바뀔 때 백지가 나타나는 현상을 줄였습니다.\n- 기존 필기와 노트, 로그인 정보는 그대로 유지됩니다.\n\n갤럭시 탭의 실제 스크롤 감각은 설치 후 확인이 필요합니다.',
   });
 }
 for (const [assetName, content, type] of [[name, bytes, 'application/vnd.android.package-archive'], [`${name}.sha256`, Buffer.from(checksum), 'text/plain'], ['Notelin.apk', bytes, 'application/vnd.android.package-archive']]) {

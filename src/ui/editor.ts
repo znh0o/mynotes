@@ -7,6 +7,7 @@ import type { InkRect } from '../engine/geometry';
 import { button, contextMenu, escape, icon, modal, pickFile, report, run, toast, confirmAction } from './common';
 import { isAppReloadApproved } from '../pwa/navigation';
 import { PagePreviews } from './page-previews';
+import { ContinuousTrack } from './continuous-track';
 import { DetailRenderer } from './detail-renderer';
 import { PalmRejection } from '../engine/PalmRejection';
 import { trackDialog } from './history';
@@ -47,6 +48,7 @@ export class EditorView {
   private fit = true;
   private twoPage = false;
   private continuous = false;
+  private continuousTrack?: ContinuousTrack;
   private spreadPage?: Page;
   private spreadReadyPageId?: string;
   private spreadGeneration = 0;
@@ -54,7 +56,6 @@ export class EditorView {
   private touches = new Map<number, {x: number; y: number}>();
   private pinch: { distance: number; scale: number; x: number; y: number; scrollX: number; scrollY: number; centerX: number; centerY: number } | null = null;
   private pan: { id: number; x: number; y: number; left: number; top: number; lastY: number; lastTime: number; velocity: number; overscroll: number } | null = null;
-  private nativeTouch: { id: number; y: number; top: number; overscroll: number } | null = null;
   private momentumFrame = 0;
   private momentumVelocity = 0;
   private viewport!: HTMLElement;
@@ -283,17 +284,28 @@ export class EditorView {
     const width = this.page.width + (this.twoPage ? this.spreadPage?.width || this.page.width : 0);
     return Math.min(1.35, Math.max(this.twoPage ? .16 : .2, (this.viewport.clientWidth - gutter - gap) / width));
   }
+  private async createContinuousTrack(index: number) {
+    this.removeContinuousTrack();
+    const stage = this.root.querySelector<HTMLElement>('.paper-stage')!;
+    const track = new ContinuousTrack(stage, this.viewport, [...this.note.pageIds], () => this.scale);
+    this.continuousTrack = track;
+    await track.start(this.root.querySelector('.paper-sizing')!, this.root.querySelector('.spread-companion')!,
+      this.root.querySelector('.spread-empty')!, index);
+  }
+  private removeContinuousTrack() {
+    this.continuousTrack?.destroy(this.root.querySelector('.paper-sizing')!, this.root.querySelector('.spread-companion')!,
+      this.root.querySelector('.spread-empty')!);
+    this.continuousTrack = undefined;
+  }
   async showPage(index: number, continuousShift: -1 | 0 | 1 = 0) {
     if (index < 0 || index >= this.note.pageIds.length || this.switching) return;
     this.switching = true;
     this.spreadGeneration++;
     const carryVelocity = continuousShift ? this.momentumVelocity : 0;
     this.cancelViewportUpdate();
-    const oldScroll = this.viewport.scrollTop, oldHeight = this.page?.height ?? 0, oldScale = this.scale;
-    const gap = parseFloat(getComputedStyle(this.root.querySelector('.paper-stage')!).rowGap) || 8;
     const oldCompanion = this.spreadPage;
     const loading = this.root.querySelector<HTMLElement>('.page-loading')!;
-    loading.hidden = continuousShift !== 0 && (continuousShift !== 1 || this.spreadReadyPageId === this.note.pageIds[index]);
+    loading.hidden = !!continuousShift;
     let failed = false;
     loading.classList.remove('page-load-error'); loading.textContent = '페이지를 불러오는 중…';
     try {
@@ -302,8 +314,17 @@ export class EditorView {
       const [page, companion] = await Promise.all([db.pages.get(this.note.pageIds[index]), companionId ? db.pages.get(companionId) : undefined]);
       if (!page) throw new Error('페이지를 찾을 수 없어요.');
       await Promise.all([this.whitenLegacyPaper(page), this.whitenLegacyPaper(companion)]);
+      if (this.continuous) {
+        if (this.continuousTrack?.matches(this.note.pageIds)) {
+          if (this.page?.id === this.note.pageIds[this.index]) this.continuousTrack.capture(this.index,
+            this.root.querySelector('#paper-background')!, this.root.querySelector('#paper-ink')!, this.page);
+          if (oldCompanion?.id === this.note.pageIds[this.index + 1] && this.spreadReadyPageId === oldCompanion.id) this.continuousTrack.capture(this.index + 1,
+            this.root.querySelector('.spread-background')!, this.root.querySelector('.spread-ink')!, oldCompanion);
+        } else await this.createContinuousTrack(index);
+      }
       let preview: HTMLCanvasElement | undefined;
-      if (continuousShift === 1 && oldCompanion?.id === page.id && this.spreadReadyPageId === page.id) {
+      if (this.continuousTrack) preview = this.continuousTrack.preview(index);
+      if (!preview && continuousShift === 1 && oldCompanion?.id === page.id && this.spreadReadyPageId === page.id) {
         const from = this.root.querySelector<HTMLCanvasElement>('.spread-background')!;
         if (from.width && from.height) {
           preview = document.createElement('canvas');
@@ -312,7 +333,7 @@ export class EditorView {
         }
       }
       this.spreadPage = companion;
-      await loadImages(page); this.displayPage(page, index, !!continuousShift);
+      await loadImages(page); this.displayPage(page, index, !!continuousShift || !!this.continuousTrack);
       // Engine.load and setScale resize the visible canvases. Restore the
       // already rendered adjacent paper only after those operations, so a
       // fast page flick never exposes a cleared canvas while PDF renders.
@@ -322,10 +343,7 @@ export class EditorView {
         to.getContext('2d')!.drawImage(preview, 0, 0);
         preview.width = preview.height = 0;
       }
-      if (continuousShift) {
-        this.viewport.scrollTop = Math.max(0, oldScroll + (continuousShift > 0 ? -oldHeight * oldScale - gap : page.height * oldScale + gap));
-        if (this.pan) this.pan.top += continuousShift > 0 ? -oldHeight * oldScale - gap : page.height * oldScale + gap;
-      }
+      if (this.continuousTrack && !continuousShift) this.continuousTrack.scrollTo(index);
       let rendered = false;
       for (let attempt = 0; attempt < 3 && !rendered; attempt++) rendered = await this.renderBackground();
       if (!rendered) throw new Error('페이지 렌더링이 중단됐어요. 다시 시도해 주세요.');
@@ -339,6 +357,7 @@ export class EditorView {
       this.switching = false; loading.hidden = !failed;
       if (!failed && carryVelocity && !this.touches.size && !this.pan) this.coast(carryVelocity);
     }
+    if (!failed && this.continuousTrack) this.syncContinuousVisiblePage();
     if (!failed && this.engine.options.tool === 'text' && this.textEditor.mode === 'document') this.textEditor.open();
   }
   private displayPage(page: Page, index: number, preserveScroll = false) {
@@ -395,11 +414,13 @@ export class EditorView {
     toggle.setAttribute('aria-label', this.twoPage ? '한 페이지 보기' : '두 페이지 보기');
     toggle.title = this.twoPage ? '한 페이지 보기' : '두 페이지 보기';
     this.root.querySelector<HTMLButtonElement>('[data-action=continuous-page]')!.setAttribute('aria-pressed', String(this.continuous));
+    if (this.continuousTrack) this.continuousTrack.place(active, companion, this.index);
   }
   private async toggleTwoPage() {
     this.engine.cancel(); this.companionEngine.cancel();
     const enable = !this.twoPage;
     this.twoPage = enable; this.continuous = false;
+    this.removeContinuousTrack();
     const activeId = this.page.id;
     const enabled = this.twoPage, companionId = enabled ? this.note.pageIds[this.companionIndex()] : undefined;
     this.spreadGeneration++;
@@ -421,6 +442,8 @@ export class EditorView {
     if (this.page.id !== activeId || this.continuous !== enabled) return;
     await this.whitenLegacyPaper(companion);
     this.spreadPage = companion;
+    if (enabled) await this.createContinuousTrack(this.index);
+    else this.removeContinuousTrack();
     this.focusEngine(this.engine);
     this.syncSpreadLayout(); this.updatePageNavigation();
     this.setScale(this.fit ? this.fitScale() : this.scale, this.fit);
@@ -473,6 +496,11 @@ export class EditorView {
     this.textEditor.open(undefined, true); run(() => this.renderBackground()); void this.renderSpread();
     run(async () => {
       await saved;
+      if (this.continuous && this.continuousTrack && !this.continuousTrack.matches(this.note.pageIds)) {
+        await this.createContinuousTrack(this.index);
+        this.syncSpreadLayout(); this.setScale(this.scale, this.fit);
+        this.continuousTrack?.scrollTo(this.index);
+      }
       if ((this.twoPage || this.continuous) && !this.spreadPage && companionId) {
         this.spreadPage = await db.pages.get(companionId); this.syncSpreadLayout();
         if (this.fit) this.setScale(this.fitScale(), true);
@@ -573,6 +601,7 @@ export class EditorView {
     companion.style.height = `${(this.spreadPage?.height || this.page.height) * this.scale}px`;
     const empty = this.root.querySelector<HTMLElement>('.spread-empty')!;
     empty.style.width = `${this.page.width * this.scale}px`; empty.style.height = `${this.page.height * this.scale}px`;
+    this.continuousTrack?.resize(this.scale);
     this.textEditor.setScale(this.scale);
     this.root.querySelector('#zoom-value')!.textContent = `${Math.round(this.scale * 100)}%`;
     if (rasterize) {
@@ -626,6 +655,7 @@ export class EditorView {
     this.detail.set(this.page, this.scale);
     this.companionDetail.set(this.twoPage || this.continuous ? this.spreadPage : undefined, this.scale);
     run(() => this.renderBackground()); void this.renderSpread();
+    this.continuousTrack?.refreshNearby();
   }
   private click(e: Event) {
     const target = (e.target as Element).closest<HTMLElement>('[data-action]'); if (!target) return;
@@ -1290,7 +1320,6 @@ export class EditorView {
       if (this.engine.options.fingerDrawing) return;
       if (e.touches.length === 2) {
         e.preventDefault();
-        this.nativeTouch = null;
         this.cancelViewportUpdate(); this.viewport.classList.add('zoom-preview');
         this.detail.suspend(); this.companionDetail.suspend();
         this.engine.cancel(); this.companionEngine.cancel();
@@ -1300,12 +1329,11 @@ export class EditorView {
           scrollX: this.viewport.scrollLeft, scrollY: this.viewport.scrollTop,
           centerX: (a.clientX + b.clientX) / 2 - r.left, centerY: (a.clientY + b.clientY) / 2 - r.top };
       } else if (e.touches.length === 1) {
-        if (this.engine.options.tool === 'image') { this.nativeTouch = null; return; }
+        if (this.engine.options.tool === 'image') return;
         const touch = e.touches[0];
         if (this.palmGuard.rejectNavigationTouch({ pointerType: 'touch', width: touch.radiusX * 2, height: touch.radiusY * 2 })) {
           e.preventDefault(); return;
         }
-        this.nativeTouch = { id: touch.identifier, y: touch.clientY, top: this.viewport.scrollTop, overscroll: 0 };
       }
     }, { signal, passive: false });
     this.viewport.addEventListener('touchmove', e => {
@@ -1319,19 +1347,11 @@ export class EditorView {
           this.viewport.scrollLeft = (p.scrollX + p.centerX) * ratio - p.centerX - ((a.clientX + b.clientX) / 2 - p.x);
           this.viewport.scrollTop = (p.scrollY + p.centerY) * ratio - p.centerY - ((a.clientY + b.clientY) / 2 - p.y);
         });
-      } else if (this.nativeTouch && e.touches.length === 1 && this.nativeTouch.top <= 2) {
-        const touch = e.touches[0];
-        if (touch.identifier === this.nativeTouch.id) this.nativeTouch.overscroll = Math.max(this.nativeTouch.overscroll, touch.clientY - this.nativeTouch.y);
       }
     }, { signal, passive: false });
     const endNativeTouch = (e: TouchEvent) => {
       if (this.engine.options.fingerDrawing) return;
       if (this.pinch && e.touches.length < 2) { this.pinch = null; this.finishViewportUpdate(); }
-      if (this.nativeTouch && e.changedTouches[0]?.identifier === this.nativeTouch.id) {
-        const touch = this.nativeTouch; this.nativeTouch = null;
-        if (e.type === 'touchend' && this.continuous && touch.overscroll > 55 && this.viewport.scrollTop <= 2 && this.index > 0)
-          run(() => this.showPage(this.index - 1, -1));
-      }
     };
     this.viewport.addEventListener('touchend', endNativeTouch, { signal });
     this.viewport.addEventListener('touchcancel', endNativeTouch, { signal });
@@ -1403,8 +1423,7 @@ export class EditorView {
         cancelAnimationFrame(this.viewportFrame); this.viewportFrame = 0;
         const latest = this.viewportUpdate; this.viewportUpdate = null; latest?.();
         this.pan = null;
-        if (e.type === 'pointerup' && this.continuous && pan.overscroll > 45 && this.index > 0) run(() => this.showPage(this.index - 1, -1));
-        else if (e.type === 'pointerup') this.coast(pan.velocity);
+        if (e.type === 'pointerup') this.coast(pan.velocity);
       }
     };
     this.viewport.addEventListener('pointerup', end, { signal }); this.viewport.addEventListener('pointercancel', end, { signal });
@@ -1421,20 +1440,21 @@ export class EditorView {
         this.queueViewportUpdate(() => this.setScale(target, false, false));
         clearTimeout(this.zoomTimer); this.zoomTimer = setTimeout(() => this.finishViewportUpdate(), 140);
       }
-      // At page boundaries a normal wheel gesture can continue to the adjacent page.
-      else if (this.continuous && e.deltaY < -20 && this.viewport.scrollTop <= 2 && this.index > 0 && !this.switching) {
-        e.preventDefault(); run(() => this.showPage(this.index - 1, -1));
-      }
       else if (!this.continuous && Math.abs(e.deltaY) > 45 && !this.switching) {
         const bottom = this.viewport.scrollTop + this.viewport.clientHeight >= this.viewport.scrollHeight - 2;
         if (bottom && e.deltaY > 0 && this.index < this.note.pageIds.length - 1) run(() => this.showPage(this.index + 1));
       }
     }, { signal, passive: false });
     this.viewport.addEventListener('scroll', () => {
-      if (!this.continuous || this.switching || this.index >= this.note.pageIds.length - 1 || !this.page) return;
-      const threshold = 18 + this.page.height * this.scale + 8;
-      if (this.viewport.scrollTop >= threshold) run(() => this.showPage(this.index + 1, 1));
+      if (!this.continuousTrack) return;
+      this.continuousTrack.refreshNearby();
+      this.syncContinuousVisiblePage();
     }, { signal, passive: true });
+  }
+  private syncContinuousVisiblePage() {
+    if (!this.continuousTrack || this.switching || !this.page) return;
+    const visible = this.continuousTrack.visibleIndex();
+    if (visible !== this.index) run(() => this.showPage(visible, visible > this.index ? 1 : -1));
   }
   private setStudyPanel(mode: 'browser' | 'ai' | null) {
     this.studyPanel = mode;
@@ -1468,5 +1488,5 @@ export class EditorView {
       this.syncStudyPanelOverlay();
     } catch (error) { this.setStudyPanel(previous); throw error; }
   }
-  destroy() { this.examMode?.destroy(); this.studyTimer?.destroy(); this.studyBrowserObserver?.disconnect(); if (this.studyPanel) void closeNativeStudyPanel().catch(console.error); this.textEditor?.destroy(); this.previews?.destroy(); this.detail?.destroy(); this.companionDetail?.destroy(); this.cancelViewportUpdate(); clearTimeout(this.thumbTimer); clearTimeout(this.temporaryNoticeTimer); clearTimeout(this.companionThumbTimer); clearTimeout(this.brushTimer); clearTimeout(this.penTimer); this.generation++; this.spreadGeneration++; this.engine?.destroy(); this.companionEngine?.destroy(); this.abort.abort(); this.resizeObserver?.disconnect(); }
+  destroy() { this.removeContinuousTrack(); this.examMode?.destroy(); this.studyTimer?.destroy(); this.studyBrowserObserver?.disconnect(); if (this.studyPanel) void closeNativeStudyPanel().catch(console.error); this.textEditor?.destroy(); this.previews?.destroy(); this.detail?.destroy(); this.companionDetail?.destroy(); this.cancelViewportUpdate(); clearTimeout(this.thumbTimer); clearTimeout(this.temporaryNoticeTimer); clearTimeout(this.companionThumbTimer); clearTimeout(this.brushTimer); clearTimeout(this.penTimer); this.generation++; this.spreadGeneration++; this.engine?.destroy(); this.companionEngine?.destroy(); this.abort.abort(); this.resizeObserver?.disconnect(); }
 }

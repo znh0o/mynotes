@@ -17,6 +17,7 @@ test('continuous pages scroll vertically, accept ink, and remember the view', as
   await page.locator('[data-action=continuous-page]').click();
   await page.getByRole('button', { name: '보기 옵션' }).click();
   await expect(page.locator('.paper-stage')).toHaveClass(/continuous/);
+  await expect(page.locator('.continuous-slot')).toHaveCount(4);
   const first = (await page.locator('.paper-sizing').boundingBox())!;
   const second = (await page.locator('.spread-companion').boundingBox())!;
   expect(second.y - first.y - first.height).toBeGreaterThanOrEqual(7);
@@ -25,15 +26,31 @@ test('continuous pages scroll vertically, accept ink, and remember the view', as
   await page.mouse.move(box.x + 50, box.y + 60); await page.mouse.down();
   await page.mouse.move(box.x + 120, box.y + 75, { steps: 8 }); await page.mouse.up();
   const viewport = page.locator('.paper-viewport');
-  await viewport.evaluate(el => { el.scrollTop = 1700; });
+  const initialLayout = await viewport.evaluate(el => ({
+    height: el.scrollHeight,
+    slots: [...el.querySelectorAll('.continuous-slot')].map(slot => slot.getBoundingClientRect().top + el.scrollTop),
+  }));
+  await viewport.evaluate(el => {
+    const slot = el.querySelectorAll('.continuous-slot')[1];
+    el.scrollTop += slot.getBoundingClientRect().top - el.getBoundingClientRect().top - 18;
+  });
   await expect(page.locator('.page-position')).toHaveText('2 / 4');
   await expect(page.locator('.spread-companion')).toHaveAttribute('aria-label', '3페이지');
-  await viewport.evaluate(el => { el.scrollTop = 1700; });
+  await viewport.evaluate(el => {
+    const slot = el.querySelectorAll('.continuous-slot')[2];
+    el.scrollTop += slot.getBoundingClientRect().top - el.getBoundingClientRect().top - 18;
+  });
   await expect(page.locator('.page-position')).toHaveText('3 / 4');
+  const laterLayout = await viewport.evaluate(el => ({
+    height: el.scrollHeight,
+    slots: [...el.querySelectorAll('.continuous-slot')].map(slot => slot.getBoundingClientRect().top + el.scrollTop),
+  }));
+  expect(laterLayout.height).toBe(initialLayout.height);
+  laterLayout.slots.forEach((top, i) => expect(Math.abs(top - initialLayout.slots[i])).toBeLessThan(1));
   await viewport.evaluate(el => { el.scrollTop = 0; });
   await page.mouse.move((await viewport.boundingBox())!.x + 30, (await viewport.boundingBox())!.y + 30);
   await page.mouse.wheel(0, -120);
-  await expect(page.locator('.page-position')).toHaveText('2 / 4');
+  await expect(page.locator('.page-position')).toHaveText('1 / 4');
   await viewport.evaluate(el => { el.scrollTop = 0; });
   const touchBox = (await viewport.boundingBox())!;
   const cdp = await context.newCDPSession(page);

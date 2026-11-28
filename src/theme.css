@@ -11,8 +11,12 @@
 .avatar{width:36px;height:36px;border-width:2px;font-size:13px;background:#386be5;color:white;box-shadow:0 0 0 1px #cbd9f7}.status-dot{background:#22a77b}
 .paper-stage.two-page{gap:18px}
 .paper-stage.continuous{flex-direction:column;justify-content:flex-start;align-items:center;gap:8px;padding-top:18px;padding-bottom:26px}
-.paper-stage.continuous:not(.continuous-last)::after{content:"";display:block;flex:none;order:3;height:100dvh;width:1px;pointer-events:none}
-.paper-stage.continuous .paper-sizing,.paper-stage.continuous .spread-companion{outline:0;box-shadow:0 1px 9px #334b6b17}
+.paper-stage.continuous .continuous-slot{position:relative;flex:none;background:#fff;box-shadow:0 1px 9px #334b6b17;overflow:hidden}
+.continuous-slot>.continuous-background,.continuous-slot>.continuous-ink,.continuous-slot>.continuous-thumb{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.continuous-slot>.continuous-thumb{object-fit:fill}
+.continuous-slot.rendered>.continuous-thumb,.continuous-slot.editing>.continuous-thumb{display:none}
+.continuous-slot.editing>.continuous-background,.continuous-slot.editing>.continuous-ink{visibility:hidden}
+.paper-stage.continuous .continuous-slot>.paper-sizing,.paper-stage.continuous .continuous-slot>.spread-companion{position:absolute;inset:0;width:100%!important;height:100%!important;outline:0;box-shadow:none}
 .paper-stage.continuous .spread-companion:hover{outline:0}
 .paper-stage.continuous .spread-empty{min-height:120px;height:120px!important;box-shadow:none}
 .paper-stage.two-page .paper-sizing{outline:2px solid #5d8fe8;outline-offset:3px}
